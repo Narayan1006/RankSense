@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { ApiError, type RankSenseClient } from "../api/client";
-import type { JDOut, JobStatusOut, PoolOut, RankingMode } from "../api/types";
+import type { ActiveModelOut, JDOut, JobStatusOut, PoolOut, RankingMode } from "../api/types";
 import { useJobPolling } from "../hooks/useJobPolling";
 
 export interface RunRankingPanelProps {
@@ -18,9 +18,19 @@ export function RunRankingPanel({
 }: RunRankingPanelProps) {
   const [topN, setTopN] = useState(20);
   const [mode, setMode] = useState<RankingMode>("ranknet");
+  const [activeModel, setActiveModel] = useState<ActiveModelOut | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [activeJobId, setActiveJobId] = useState<number | null>(null);
+
+  useEffect(() => {
+    client
+      .getActiveModel()
+      .then((m) => setActiveModel(m))
+      .catch(() => {
+        // Ignore if /models/active is unavailable
+      });
+  }, [client]);
 
   const { job, polling, pollError } = useJobPolling({
     client,
@@ -28,7 +38,15 @@ export function RunRankingPanel({
     onSucceeded: onJobSucceeded,
   });
 
-  const canRun = selectedPool !== null && selectedJd !== null && !submitting && !polling;
+  const jdMismatch = Boolean(
+    mode === "ranknet" &&
+      selectedJd &&
+      activeModel?.jd_config &&
+      activeModel.jd_config !== selectedJd.slug
+  );
+
+  const canRun =
+    selectedPool !== null && selectedJd !== null && !jdMismatch && !submitting && !polling;
 
   async function handleStartRanking(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -63,7 +81,7 @@ export function RunRankingPanel({
           justifyContent: "space-between",
           alignItems: "baseline",
           gap: 12,
-          marginBottom: 16,
+          marginBottom: 14,
         }}
       >
         <h2 id="run-heading" style={{ margin: 0, fontSize: "1.25rem" }}>
@@ -74,6 +92,40 @@ export function RunRankingPanel({
           <strong>{selectedJd?.title ?? "None selected"}</strong>
         </span>
       </div>
+
+      {activeModel && (
+        <div
+          style={{
+            background: "var(--bg-subtle)",
+            border: "1px solid var(--border-hairline)",
+            borderRadius: 14,
+            padding: "10px 14px",
+            marginBottom: 16,
+            fontSize: "0.84rem",
+            color: "var(--text-secondary)",
+          }}
+        >
+          <div>
+            Active model: <strong style={{ color: "var(--text-primary)" }}>{activeModel.model_path}</strong>
+            {activeModel.jd_config && <> · trained for <code>{activeModel.jd_config}</code></>}
+            {activeModel.training_candidates != null && (
+              <> · {activeModel.training_candidates.toLocaleString()} train candidates</>
+            )}
+            {activeModel.held_out_pairwise_accuracy != null && (
+              <> · held-out acc {(activeModel.held_out_pairwise_accuracy * 100).toFixed(1)}%</>
+            )}
+          </div>
+          <div style={{ marginTop: 4 }}>{activeModel.pseudo_label_note}</div>
+        </div>
+      )}
+
+      {jdMismatch && (
+        <div className="alert-warn" role="alert" style={{ marginBottom: 16 }}>
+          RankNet model was trained for <code>{activeModel?.jd_config}</code>, not{" "}
+          <code>{selectedJd?.slug}</code>. Switch scoring mode to{" "}
+          <strong>Heuristic composite</strong> to run ranking for this JD.
+        </div>
+      )}
 
       {submitError && (
         <div className="alert-error" role="alert" style={{ marginBottom: 16 }}>

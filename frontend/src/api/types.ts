@@ -10,6 +10,16 @@ export interface ConfigOut {
   max_upload_lines: number;
 }
 
+export interface ActiveModelOut {
+  model_path: string;
+  available: boolean;
+  jd_config?: string | null;
+  training_candidates?: number | null;
+  held_out_pairwise_accuracy?: number | null;
+  trained_at?: string | null;
+  pseudo_label_note: string;
+}
+
 export interface UserOut {
   id: number;
   email: string;

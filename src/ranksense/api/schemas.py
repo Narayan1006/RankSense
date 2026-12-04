@@ -36,6 +36,16 @@ class ConfigOut(BaseModel):
     max_upload_lines: int
 
 
+class ActiveModelOut(BaseModel):
+    model_path: str
+    available: bool
+    jd_config: str | None = None
+    training_candidates: int | None = None
+    held_out_pairwise_accuracy: float | None = None
+    trained_at: str | None = None
+    pseudo_label_note: str
+
+
 class RegisterRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

@@ -192,6 +192,7 @@ uvicorn ranksense.api.app:create_app --factory --reload
   - `BackgroundTasks` run in-process and are lost if the server restarts (on startup, any jobs left `queued`/`running` are marked `failed` as interrupted). Production replacement: a dedicated distributed worker queue (e.g., Redis + Celery/RQ/ARQ).
   - Rate limiting (`/auth/login` 5/60s, `/pools/upload` 10/60s) is process-local in-memory and assumes a single worker. Production replacement: Redis-backed sliding-window/token-bucket limiter.
 - **Upload limits:** `MAX_UPLOAD_BYTES=10485760` (10 MB) and `MAX_UPLOAD_LINES=100000`, with per-line JSON and `candidate_id` validation.
+- **Pool deletion (`409 Conflict`):** Candidate pools that are referenced by existing `RankingJob` rows cannot be deleted (`DELETE /pools/{id}` returns `409`) so historical ranking runs and recruiter feedback are never silently orphaned.
 - **Auth & Ownership:** Argon2 password hashing (`argon2-cffi`), JWT access/refresh tokens (`HS256`, `JWT_SECRET_KEY` required outside `development`), RBAC (`recruiter`, `admin`), and owner-scoped pools/jobs/feedback.
 
 ---

@@ -124,6 +124,71 @@ class TestPoolIndexCache(unittest.TestCase):
         self.assertEqual(r_ml.ranked[0].candidate_id, "CAND_ML")
         self.assertEqual(r_be.ranked[0].candidate_id, "CAND_BACKEND")
 
+    def test_cached_and_fresh_paths_produce_identical_scores_and_ordering(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        cands = load_candidates(root / "data" / "sample_demo.jsonl").candidates[:30]
+        jd = "Senior Backend Engineer distributed systems"
+        cfg = RankingConfig(
+            bm25_weight=0.55,
+            top_k=20,
+            top_n=15,
+            yoe_min=2.0,
+            yoe_max=6.0,
+            yoe_peak=4.0,
+            role_signals=frozenset({"software engineer", "data engineer"}),
+            penalty_firms=frozenset({"wipro"}),
+        )
+        idx = build_pool_index(cands, content_hash="parity-hash")
+
+        fresh = rank_candidates(cands, jd, config=cfg, cached_index=None)
+        cached = rank_candidates(cands, jd, config=cfg, cached_index=idx)
+
+        self.assertEqual(
+            [(r.candidate_id, r.rank, r.score) for r in fresh.ranked],
+            [(r.candidate_id, r.rank, r.score) for r in cached.ranked],
+        )
+
+    def test_role_signals_and_penalty_firms_use_plain_substring_not_regex(self) -> None:
+        fixture = [
+            {
+                "candidate_id": "CAND_CPP",
+                "profile": {"current_title": "C++ [Core] Engineer", "years_of_experience": 6.0},
+                "career_history": [
+                    {
+                        "title": "C++ [Core] Engineer",
+                        "company": "Firm.io?",
+                        "duration_months": 24,
+                        "description": "Low-latency systems.",
+                    }
+                ],
+                "redrob_signals": {},
+            },
+            {
+                "candidate_id": "CAND_OTHER",
+                "profile": {"current_title": "Cxx Core Engineer", "years_of_experience": 6.0},
+                "career_history": [
+                    {
+                        "title": "Cxx Core Engineer",
+                        "company": "FirmXio",
+                        "duration_months": 24,
+                        "description": "Systems.",
+                    }
+                ],
+                "redrob_signals": {},
+            },
+        ]
+        cfg = RankingConfig(
+            role_signals=frozenset({"c++ [core]"}),
+            penalty_firms=frozenset({"firm.io?"}),
+        )
+        from ranksense.features import extract_all_features
+
+        raw, _ = extract_all_features(fixture, config=cfg)
+        self.assertGreater(raw[0, 8], 0.0)  # literal 'c++ [core]' matched
+        self.assertEqual(raw[1, 8], 0.0)    # 'cxx core' must not match
+        self.assertEqual(raw[0, 10], 1.0)   # literal 'firm.io?' matched
+        self.assertEqual(raw[1, 10], 0.0)   # regex '.' / '?' must not match 'FirmXio'
+
 
 if __name__ == "__main__":
     unittest.main()

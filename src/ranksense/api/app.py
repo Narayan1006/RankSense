@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session
 from ranksense.api.logging_config import configure_logging
 from ranksense.api.rate_limit import SlidingWindowRateLimiter, rate_limit_dependency
 from ranksense.api.schemas import (
+    ActiveModelOut,
     ConfigOut,
     FeedbackOut,
     FeedbackUpsertRequest,
@@ -85,6 +86,7 @@ from ranksense.db.models import (
     User,
 )
 from ranksense.db.session import create_db_engine, create_session_factory
+from ranksense.metadata import load_model_metadata
 from ranksense.pipeline import rank_candidates
 
 logger = logging.getLogger("ranksense.api")
@@ -297,6 +299,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return ConfigOut(
             max_upload_bytes=app_cfg.max_upload_bytes,
             max_upload_lines=app_cfg.max_upload_lines,
+        )
+
+    @app.get("/models/active", response_model=ActiveModelOut, tags=["system"])
+    def get_active_model(app_cfg: Settings = Depends(get_settings)) -> ActiveModelOut:
+        model_file = Path(app_cfg.model_path)
+        meta = load_model_metadata(model_file)
+        return ActiveModelOut(
+            model_path=app_cfg.model_path,
+            available=model_file.exists(),
+            jd_config=str(meta["jd_config"]) if meta and meta.get("jd_config") else None,
+            training_candidates=(
+                int(meta["training_candidates"])
+                if meta and meta.get("training_candidates") is not None
+                else None
+            ),
+            held_out_pairwise_accuracy=(
+                float(meta["held_out_pairwise_accuracy"])
+                if meta and meta.get("held_out_pairwise_accuracy") is not None
+                else None
+            ),
+            trained_at=str(meta["trained_at"]) if meta and meta.get("trained_at") else None,
+            pseudo_label_note=(
+                "RankNet is trained on heuristic pseudo-labels, not real recruiter outcomes."
+            ),
         )
 
     @app.get("/ready", response_model=HealthOut, tags=["system"])
@@ -649,6 +675,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if pool is None:
             raise HTTPException(status_code=404, detail="Candidate pool not found")
         _assert_owner_or_admin(pool.created_by_id, current_user, "candidate pool")
+
+        if payload.mode == "ranknet":
+            meta = load_model_metadata(app_cfg.model_path)
+            model_jd_cfg = str(meta["jd_config"]) if meta and meta.get("jd_config") else None
+            if model_jd_cfg is not None and jd.slug != model_jd_cfg:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=(
+                        f"RankNet model '{app_cfg.model_path}' was trained for JD config "
+                        f"'{model_jd_cfg}', not '{jd.slug}'. Switch to heuristic_composite "
+                        "or train a matching model."
+                    ),
+                )
 
         jd_cfg = jd.config_json or {}
         bm25_w = (

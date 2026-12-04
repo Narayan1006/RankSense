@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { RankSenseClient } from "./api/client";
 import type { JDOut, JobStatusOut, PoolOut, UserOut } from "./api/types";
 import { AuthScreen } from "./components/AuthScreen";
+import { ResultsPanel } from "./components/ResultsPanel";
 import { RunRankingPanel } from "./components/RunRankingPanel";
 import { WorkspacePanel } from "./components/WorkspacePanel";
 import "./styles/global.css";
@@ -99,13 +100,7 @@ export function App() {
         onJobSucceeded={setCompletedJob}
       />
 
-      {completedJob && (
-        <section className="surface-card fade-up" style={{ marginTop: 24 }}>
-          <p style={{ margin: 0, color: "var(--text-secondary)" }}>
-            Job #{completedJob.id} succeeded. Step 5 will render the ranked results table, feature drawer, and feedback controls here.
-          </p>
-        </section>
-      )}
+      {completedJob && <ResultsPanel client={client} job={completedJob} />}
     </main>
   );
 }

@@ -7,6 +7,8 @@ export interface UseJobPollingOptions {
   jobId: number | null;
   initialDelayMs?: number;
   maxDelayMs?: number;
+  maxRetries?: number;
+  maxDurationMs?: number;
   onSucceeded?: (job: JobStatusOut) => void;
 }
 
@@ -21,6 +23,8 @@ export function useJobPolling({
   jobId,
   initialDelayMs = 500,
   maxDelayMs = 5000,
+  maxRetries = 3,
+  maxDurationMs = 60_000,
   onSucceeded,
 }: UseJobPollingOptions): UseJobPollingResult {
   const [job, setJob] = useState<JobStatusOut | null>(null);
@@ -38,19 +42,36 @@ export function useJobPolling({
     let cancelled = false;
     let timerId: number | undefined;
     let delay = initialDelayMs;
+    let consecutiveErrors = 0;
+    const startedAtMs = Date.now();
 
     setPolling(true);
     setPollError(null);
+
+    function scheduleNext() {
+      const nextDelay = delay;
+      delay = Math.min(maxDelayMs, delay * 2);
+      timerId = window.setTimeout(() => {
+        void pollOnce();
+      }, nextDelay);
+    }
 
     async function pollOnce() {
       if (cancelled || jobId === null) {
         return;
       }
+      if (Date.now() - startedAtMs >= maxDurationMs) {
+        setPolling(false);
+        setPollError("Polling timed out. Check Job History for updates.");
+        return;
+      }
+
       try {
         const current = await client.getJob(jobId);
         if (cancelled) {
           return;
         }
+        consecutiveErrors = 0;
         setJob(current);
 
         if (current.status === "succeeded" || current.status === "failed") {
@@ -61,17 +82,27 @@ export function useJobPolling({
           return;
         }
 
-        const nextDelay = delay;
-        delay = Math.min(maxDelayMs, delay * 2);
-        timerId = window.setTimeout(() => {
-          void pollOnce();
-        }, nextDelay);
+        scheduleNext();
       } catch (err) {
         if (cancelled) {
           return;
         }
-        setPolling(false);
-        setPollError(err instanceof ApiError ? err.detail : "Failed to poll ranking job status.");
+        if (err instanceof ApiError && (err.status === 404 || err.status === 401 || err.status === 403)) {
+          setPolling(false);
+          setPollError(err.status === 404 ? "Ranking job not found." : err.detail);
+          return;
+        }
+        consecutiveErrors += 1;
+        if (consecutiveErrors > maxRetries) {
+          setPolling(false);
+          setPollError(
+            err instanceof ApiError
+              ? err.detail
+              : "Network error while polling job status. Please retry."
+          );
+          return;
+        }
+        scheduleNext();
       }
     }
 
@@ -83,7 +114,7 @@ export function useJobPolling({
         window.clearTimeout(timerId);
       }
     };
-  }, [client, jobId, initialDelayMs, maxDelayMs, onSucceeded]);
+  }, [client, jobId, initialDelayMs, maxDelayMs, maxRetries, maxDurationMs, onSucceeded]);
 
   return { job, polling, pollError };
 }

@@ -32,6 +32,10 @@ Authentication: Bearer JWT (`Authorization: Bearer <access_token>`) on all prote
 - **Auth:** None
 - **200:** `{"max_upload_bytes": 10485760, "max_upload_lines": 100000}`
 
+### `GET /models/active`
+- **Auth:** None
+- **200:** `{"model_path": "models/model.pt", "available": true, "jd_config": "redrob_senior_ml", "training_candidates": 80000, "held_out_pairwise_accuracy": 0.91, "trained_at": "...", "pseudo_label_note": "..."}`
+
 ### `GET /ready`
 - **Auth:** None
 - **200:** `{"status": "ready", "database": "connected"}`

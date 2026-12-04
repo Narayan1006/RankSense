@@ -1,4 +1,5 @@
 import type {
+  ActiveModelOut,
   ConfigOut,
   FeedbackOut,
   FeedbackUpsertRequest,
@@ -184,6 +185,10 @@ export class RankSenseClient {
 
   getConfig(): Promise<ConfigOut> {
     return this.request<ConfigOut>("/config", {}, { auth: false });
+  }
+
+  getActiveModel(): Promise<ActiveModelOut> {
+    return this.request<ActiveModelOut>("/models/active", {}, { auth: false });
   }
 
   // Auth

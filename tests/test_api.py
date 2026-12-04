@@ -93,6 +93,10 @@ class TestRankSenseAPI(unittest.TestCase):
         self.assertEqual(r_cfg.json()["max_upload_bytes"], self.settings.max_upload_bytes)
         self.assertEqual(r_cfg.json()["max_upload_lines"], self.settings.max_upload_lines)
 
+        r_model = self.client.get("/models/active")
+        self.assertEqual(r_model.status_code, 200)
+        self.assertIn("pseudo_label_note", r_model.json())
+
     def test_register_cannot_escalate_role(self) -> None:
         resp = self.client.post(
             "/auth/register",
@@ -330,6 +334,28 @@ class TestRankSenseAPI(unittest.TestCase):
             r_patch.json()["config_json"]["role_signals"], ["staff ml", "ml engineer"]
         )
         self.assertEqual(r_patch.json()["config_json"]["penalty_firms"], ["tcs"])
+
+        # RankNet 422 guard when active model .meta.json specifies a different jd_config
+        from ranksense.metadata import save_model_metadata
+
+        with tempfile.TemporaryDirectory() as mdir:
+            pt_file = Path(mdir) / "m.pt"
+            pt_file.write_bytes(b"stub")
+            save_model_metadata(
+                pt_file, {"jd_config": "redrob_senior_ml", "training_candidates": 80000}
+            )
+            prev_model_path = self.app.state.settings.model_path
+            self.app.state.settings.model_path = str(pt_file)
+            try:
+                r_mismatch = self.client.post(
+                    "/rank",
+                    headers=hdr1,
+                    json={"jd_id": jd_id, "pool_id": pool_id, "mode": "ranknet"},
+                )
+                self.assertEqual(r_mismatch.status_code, 422)
+                self.assertIn("redrob_senior_ml", r_mismatch.json()["detail"])
+            finally:
+                self.app.state.settings.model_path = prev_model_path
 
     def test_startup_marks_interrupted_jobs_failed_and_safe_failure_message(self) -> None:
         from ranksense.api.app import create_app, execute_ranking_job
