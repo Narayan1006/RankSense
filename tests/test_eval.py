@@ -369,6 +369,33 @@ class TestTrainingSplitAndWorksheetGuard(unittest.TestCase):
         self.assertEqual(len(val_idx & train_idx), 0)
         self.assertEqual(len(val_idx) + len(train_idx), len(cands))
 
+    def test_worksheet_excludes_ranknet_when_model_jd_config_mismatches(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        cands = load_candidates(root / "data" / "sample_demo.jsonl").candidates[:20]
+        jds = [
+            (
+                "backend_senior",
+                (root / "data" / "job_description_backend.txt").read_text(encoding="utf-8"),
+                get_config_for_jd("backend_senior"),
+            ),
+        ]
+        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8") as tmp:
+            out_path = Path(tmp.name)
+        try:
+            total, warnings = generate_blind_worksheet(
+                candidates=cands,
+                jds=jds,
+                out_csv=out_path,
+                model_path=root / "models" / "model.pt",
+                pool_top_n=5,
+                require_all_modes=True,
+                model_jd_config="redrob_senior_ml",
+            )
+            self.assertGreater(total, 0)
+            self.assertTrue(any("not trained for this JD" in w for w in warnings))
+        finally:
+            out_path.unlink(missing_ok=True)
+
 
 if __name__ == "__main__":
     unittest.main()

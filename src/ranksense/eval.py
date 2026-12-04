@@ -342,6 +342,7 @@ def generate_blind_worksheet(
     seed: int = 42,
     require_all_modes: bool = True,
     merge_existing: bool = True,
+    model_jd_config: str | None = None,
 ) -> tuple[int, list[str]]:
     """
     Pool top-N candidates from bm25_only, heuristic_composite, and ranknet,
@@ -369,6 +370,12 @@ def generate_blind_worksheet(
     for jd_id, jd_text, cfg in jds:
         pooled_ids: set[str] = set()
         for mode in ("bm25_only", "heuristic_composite", "ranknet"):
+            if mode == "ranknet" and model_jd_config is not None and model_jd_config != jd_id:
+                warnings.append(
+                    f"{jd_id}/ranknet: excluded — model not trained for this JD "
+                    f"(trained on '{model_jd_config}')"
+                )
+                continue
             try:
                 ranked = rank_with_mode(
                     candidates=candidates,

@@ -1,6 +1,9 @@
-# Dataset (not pushed — too large)
+# Dataset (not pushed — too large; keep only small repo fixtures)
 [PUB] India_runs_data_and_ai_challenge/
 [PUB] India_runs_data_and_ai_challenge.zip
+*.jsonl
+!data/sample_demo.jsonl
+!data/eval_labels_draft.jsonl
 
 # Environment & secrets
 .env

@@ -19,6 +19,7 @@ if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
 
 from ranksense.bm25 import BM25Retriever, build_candidate_text
+from ranksense.config import get_config_for_jd
 from ranksense.data import load_candidates
 from ranksense.features import NUM_FEATURES, compute_composite, extract_all_features
 from ranksense.metadata import save_model_metadata
@@ -154,6 +155,11 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Train RankNet on heuristic pseudo-labels.")
     ap.add_argument("--candidates", required=True)
     ap.add_argument("--jd", required=True)
+    ap.add_argument(
+        "--jd-config",
+        default="redrob_senior_ml",
+        help="JD config preset (e.g. redrob_senior_ml, backend_senior)",
+    )
     ap.add_argument("--out", default="models/ranknet_v2.pt")
     ap.add_argument("--pairs", type=int, default=50_000)
     ap.add_argument("--val-pairs", type=int, default=10_000)
@@ -190,7 +196,9 @@ def main() -> None:
     b_min, b_max = float(bm25_raw.min()), float(bm25_raw.max())
     bm25_norm = (bm25_raw - b_min) / (b_max - b_min + 1e-9)
 
-    _, normed = extract_all_features(candidates)
+    cfg = get_config_for_jd(args.jd_config)
+    print(f"[train] Using JD config preset: {args.jd_config}", flush=True)
+    _, normed = extract_all_features(candidates, config=cfg)
     behav_composite = compute_composite(normed)
     composite = 0.60 * bm25_norm + 0.40 * behav_composite
 
@@ -217,6 +225,7 @@ def main() -> None:
 
     metadata = {
         "model_path": str(out_path),
+        "jd_config": args.jd_config,
         "total_dataset_candidates": len(candidates),
         "training_candidates": len(train_idx),
         "held_out_candidates": len(val_idx),

@@ -68,6 +68,10 @@ def main() -> None:
         print(f"[worksheet] ERROR: {exc}", file=sys.stderr)
         sys.exit(1)
 
+    meta = load_model_metadata(args.model)
+    model_jd_config = str(meta.get("jd_config")) if meta and meta.get("jd_config") else None
+    print(f"[worksheet] Model={args.model}  trained_jd_config={model_jd_config or 'unknown'}")
+
     loaded = load_candidates(args.candidates)
     jds = [
         (
@@ -90,6 +94,7 @@ def main() -> None:
             pool_top_n=args.top_n,
             require_all_modes=not args.allow_partial,
             merge_existing=not args.no_merge,
+            model_jd_config=model_jd_config,
         )
     except RuntimeError as exc:
         print(f"[worksheet] ERROR: {exc}", file=sys.stderr)

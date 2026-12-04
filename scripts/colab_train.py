@@ -41,6 +41,7 @@ def main() -> None:
         help="Path to candidates JSONL (default: data/sample_demo.jsonl; pass 100k path if available)",
     )
     ap.add_argument("--jd", default=str(repo_root / "data" / "job_description.txt"))
+    ap.add_argument("--jd-config", default="redrob_senior_ml")
     ap.add_argument("--out", default=str(repo_root / "models" / "ranknet_v2.pt"))
     ap.add_argument("--pairs", type=int, default=50_000)
     ap.add_argument("--epochs", type=int, default=20)
@@ -53,6 +54,8 @@ def main() -> None:
         args.candidates,
         "--jd",
         args.jd,
+        "--jd-config",
+        args.jd_config,
         "--out",
         args.out,
         "--pairs",

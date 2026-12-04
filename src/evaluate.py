@@ -62,8 +62,10 @@ def main() -> None:
 
     mode_desc = "labeled_only" if args.labeled_only else "full_corpus (unlabeled=0)"
     meta = load_model_metadata(args.model)
+    model_jd_config = meta.get("jd_config") if meta else None
     if meta:
         meta_str = (
+            f"jd_config={model_jd_config or 'unknown'} "
             f"train_cands={meta.get('training_candidates')} "
             f"held_out_acc={meta.get('held_out_pairwise_accuracy')} "
             f"seed={meta.get('seed')} commit={meta.get('git_commit')} "
@@ -76,7 +78,13 @@ def main() -> None:
         f"[evaluate] Candidates={len(loaded.candidates)}  "
         f"Labels={len(labels)} (jd_id={args.jd_id})  Scope={mode_desc}"
     )
-    print(f"[evaluate] Model={args.model}  Metadata=({meta_str})\n")
+    print(f"[evaluate] Model={args.model}  Metadata=({meta_str})")
+    if model_jd_config != args.jd_id:
+        print(
+            f"[evaluate] Note: model not trained for this JD "
+            f"(model jd_config={model_jd_config or 'unknown'}, eval jd_id={args.jd_id})"
+        )
+    print()
     print(f"{'Mode':<22} {'NDCG@10 (95% CI)':<24} {'MRR':>7} {'P@5':>7} {'Time(s)':>8}  Top-3 IDs")
     print("-" * 100)
 
