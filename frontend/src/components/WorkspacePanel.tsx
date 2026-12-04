@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { ApiError, type RankSenseClient } from "../api/client";
-import type { JDOut, PoolOut } from "../api/types";
+import type { ConfigOut, JDOut, PoolOut } from "../api/types";
 
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB per docs/API_CONTRACT.md
+const DEFAULT_CONFIG: ConfigOut = {
+  max_upload_bytes: 10 * 1024 * 1024,
+  max_upload_lines: 100_000,
+};
 
 export interface WorkspacePanelProps {
   client: RankSenseClient;
@@ -21,6 +24,17 @@ function slugifyTitle(title: string): string {
     .slice(0, 64);
 }
 
+function parseKeywordsInput(raw: string): string[] | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  return trimmed
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+}
+
 export function WorkspacePanel({
   client,
   selectedPoolId,
@@ -28,6 +42,7 @@ export function WorkspacePanel({
   onSelectPool,
   onSelectJd,
 }: WorkspacePanelProps) {
+  const [limits, setLimits] = useState<ConfigOut>(DEFAULT_CONFIG);
   const [pools, setPools] = useState<PoolOut[]>([]);
   const [jds, setJds] = useState<JDOut[]>([]);
   const [loadingPools, setLoadingPools] = useState(true);
@@ -35,13 +50,19 @@ export function WorkspacePanel({
   const [poolsError, setPoolsError] = useState<string | null>(null);
   const [jdsError, setJdsError] = useState<string | null>(null);
 
+  // Pool delete in-page confirmation
+  const [confirmDeletePoolId, setConfirmDeletePoolId] = useState<number | null>(null);
+  const [deletingPoolId, setDeletingPoolId] = useState<number | null>(null);
+  const [poolActionError, setPoolActionError] = useState<string | null>(null);
+
   // Upload pool form state
   const [poolName, setPoolName] = useState("");
   const [poolFile, setPoolFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
-  // Create JD form state
+  // Create / Edit JD form state
+  const [editingJdId, setEditingJdId] = useState<number | null>(null);
   const [jdTitle, setJdTitle] = useState("");
   const [jdSlug, setJdSlug] = useState("");
   const [slugTouched, setSlugTouched] = useState(false);
@@ -50,8 +71,10 @@ export function WorkspacePanel({
   const [yoeMin, setYoeMin] = useState(4);
   const [yoeMax, setYoeMax] = useState(9);
   const [yoePeak, setYoePeak] = useState(7);
-  const [creatingJd, setCreatingJd] = useState(false);
-  const [jdCreateError, setJdCreateError] = useState<string | null>(null);
+  const [roleSignalsInput, setRoleSignalsInput] = useState("");
+  const [penaltyFirmsInput, setPenaltyFirmsInput] = useState("");
+  const [savingJd, setSavingJd] = useState(false);
+  const [jdFormError, setJdFormError] = useState<string | null>(null);
 
   const loadPools = useCallback(async () => {
     setLoadingPools(true);
@@ -82,7 +105,61 @@ export function WorkspacePanel({
   useEffect(() => {
     void loadPools();
     void loadJds();
-  }, [loadPools, loadJds]);
+    client
+      .getConfig()
+      .then((cfg) => setLimits(cfg))
+      .catch(() => {
+        // Keep defaults if /config is unavailable
+      });
+  }, [client, loadPools, loadJds]);
+
+  function startEditJd(jd: JDOut) {
+    const cfg = jd.config_json || {};
+    setEditingJdId(jd.id);
+    setJdTitle(jd.title);
+    setJdSlug(jd.slug);
+    setSlugTouched(true);
+    setJdText(jd.jd_text);
+    setBm25Weight(Number(cfg.bm25_weight ?? 0.6));
+    setYoeMin(Number(cfg.yoe_min ?? 4));
+    setYoeMax(Number(cfg.yoe_max ?? 9));
+    setYoePeak(Number(cfg.yoe_peak ?? 7));
+    setRoleSignalsInput(Array.isArray(cfg.role_signals) ? cfg.role_signals.join(", ") : "");
+    setPenaltyFirmsInput(Array.isArray(cfg.penalty_firms) ? cfg.penalty_firms.join(", ") : "");
+    setJdFormError(null);
+  }
+
+  function resetJdForm() {
+    setEditingJdId(null);
+    setJdTitle("");
+    setJdSlug("");
+    setSlugTouched(false);
+    setJdText("");
+    setBm25Weight(0.6);
+    setYoeMin(4);
+    setYoeMax(9);
+    setYoePeak(7);
+    setRoleSignalsInput("");
+    setPenaltyFirmsInput("");
+    setJdFormError(null);
+  }
+
+  async function handleConfirmDeletePool(poolId: number) {
+    setPoolActionError(null);
+    setDeletingPoolId(poolId);
+    try {
+      await client.deletePool(poolId);
+      setPools((prev) => prev.filter((p) => p.id !== poolId));
+      if (selectedPoolId === poolId) {
+        onSelectPool(null);
+      }
+      setConfirmDeletePoolId(null);
+    } catch (err) {
+      setPoolActionError(err instanceof ApiError ? err.detail : "Failed to delete pool.");
+    } finally {
+      setDeletingPoolId(null);
+    }
+  }
 
   async function handleUploadPool(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -106,8 +183,9 @@ export function WorkspacePanel({
       setUploadError("Selected file is empty.");
       return;
     }
-    if (poolFile.size > MAX_UPLOAD_BYTES) {
-      setUploadError("File exceeds the 10 MB client upload limit.");
+    if (poolFile.size > limits.max_upload_bytes) {
+      const mb = (limits.max_upload_bytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, "");
+      setUploadError(`File exceeds the ${mb} MB upload limit.`);
       return;
     }
 
@@ -137,50 +215,72 @@ export function WorkspacePanel({
     }
   }
 
-  async function handleCreateJd(e: FormEvent<HTMLFormElement>) {
+  async function handleSaveJd(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    setJdCreateError(null);
+    setJdFormError(null);
 
     const title = jdTitle.trim();
     const slug = (slugTouched ? jdSlug : slugifyTitle(title)).trim();
     const text = jdText.trim();
 
     if (title.length < 2) {
-      setJdCreateError("Job title must be at least 2 characters.");
+      setJdFormError("Job title must be at least 2 characters.");
       return;
     }
-    if (!/^[a-zA-Z0-9_-]{2,128}$/.test(slug)) {
-      setJdCreateError("Slug must be 2–128 characters (letters, numbers, hyphens, underscores).");
+    if (!editingJdId && !/^[a-zA-Z0-9_-]{2,128}$/.test(slug)) {
+      setJdFormError("Slug must be 2–128 characters (letters, numbers, hyphens, underscores).");
       return;
     }
     if (text.length < 10) {
-      setJdCreateError("Job description text must be at least 10 characters.");
+      setJdFormError("Job description text must be at least 10 characters.");
       return;
     }
 
-    setCreatingJd(true);
+    const roleSignals = parseKeywordsInput(roleSignalsInput);
+    const penaltyFirms = parseKeywordsInput(penaltyFirmsInput);
+
+    setSavingJd(true);
     try {
-      const created = await client.createJD({
-        slug,
-        title,
-        jd_text: text,
-        bm25_weight: bm25Weight,
-        yoe_min: yoeMin,
-        yoe_max: yoeMax,
-        yoe_peak: yoePeak,
-      });
-      setJds((prev) => [created, ...prev]);
-      onSelectJd(created);
-      setJdTitle("");
-      setJdSlug("");
-      setSlugTouched(false);
-      setJdText("");
+      if (editingJdId !== null) {
+        const updated = await client.updateJD(editingJdId, {
+          title,
+          jd_text: text,
+          bm25_weight: bm25Weight,
+          yoe_min: yoeMin,
+          yoe_max: yoeMax,
+          yoe_peak: yoePeak,
+          role_signals: roleSignals ?? [],
+          penalty_firms: penaltyFirms ?? [],
+        });
+        setJds((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
+        if (selectedJdId === updated.id) {
+          onSelectJd(updated);
+        }
+        resetJdForm();
+      } else {
+        const created = await client.createJD({
+          slug,
+          title,
+          jd_text: text,
+          bm25_weight: bm25Weight,
+          yoe_min: yoeMin,
+          yoe_max: yoeMax,
+          yoe_peak: yoePeak,
+          role_signals: roleSignals,
+          penalty_firms: penaltyFirms,
+        });
+        setJds((prev) => [created, ...prev]);
+        onSelectJd(created);
+        resetJdForm();
+      }
     } catch (err) {
-      setJdCreateError(err instanceof ApiError ? err.detail : "Failed to create job description.");
+      setJdFormError(err instanceof ApiError ? err.detail : "Failed to save job description.");
     } finally {
-      setCreatingJd(false);
+      setSavingJd(false);
     }
   }
+
+  const maxMbLabel = (limits.max_upload_bytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, "");
 
   return (
     <div className="workspace-grid fade-up">
@@ -217,6 +317,12 @@ export function WorkspacePanel({
           </div>
         )}
 
+        {poolActionError && (
+          <div className="alert-error" role="alert" style={{ marginBottom: 14 }}>
+            {poolActionError}
+          </div>
+        )}
+
         {!loadingPools && !poolsError && pools.length === 0 && (
           <p style={{ color: "var(--text-secondary)", marginBottom: 20 }}>
             No candidate pools yet. Upload a JSONL pool below to index it once.
@@ -226,34 +332,80 @@ export function WorkspacePanel({
         {pools.length > 0 && (
           <div style={{ display: "grid", gap: 10, marginBottom: 24 }}>
             {pools.map((pool) => (
-              <button
-                key={pool.id}
-                type="button"
-                className="select-card"
-                aria-pressed={selectedPoolId === pool.id}
-                onClick={() => onSelectPool(pool)}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    gap: 8,
-                  }}
-                >
-                  <strong style={{ fontSize: "0.95rem" }}>{pool.name}</strong>
-                  {pool.index_cache_path && <span className="badge-butter">Cached index</span>}
+              <div key={pool.id} style={{ display: "grid", gap: 6 }}>
+                <div style={{ display: "flex", gap: 8, alignItems: "stretch" }}>
+                  <button
+                    type="button"
+                    className="select-card"
+                    style={{ flex: 1 }}
+                    aria-pressed={selectedPoolId === pool.id}
+                    onClick={() => onSelectPool(pool)}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: 8,
+                      }}
+                    >
+                      <strong style={{ fontSize: "0.95rem" }}>{pool.name}</strong>
+                      {pool.index_cache_path && <span className="badge-butter">Cached index</span>}
+                    </div>
+                    <p
+                      style={{
+                        margin: "4px 0 0",
+                        fontSize: "0.82rem",
+                        color: "var(--text-secondary)",
+                      }}
+                    >
+                      {pool.candidate_count.toLocaleString()} candidates
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    aria-label={`Delete ${pool.name}`}
+                    onClick={() => {
+                      setPoolActionError(null);
+                      setConfirmDeletePoolId(pool.id);
+                    }}
+                    disabled={deletingPoolId === pool.id}
+                  >
+                    Delete
+                  </button>
                 </div>
-                <p
-                  style={{
-                    margin: "4px 0 0",
-                    fontSize: "0.82rem",
-                    color: "var(--text-secondary)",
-                  }}
-                >
-                  {pool.candidate_count.toLocaleString()} candidates
-                </p>
-              </button>
+
+                {confirmDeletePoolId === pool.id && (
+                  <div
+                    className="alert-warn"
+                    role="region"
+                    aria-label={`Confirm deletion of ${pool.name}`}
+                    style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}
+                  >
+                    <span>Remove this pool and its cached index?</span>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        style={{ padding: "6px 14px", fontSize: "0.82rem" }}
+                        onClick={() => void handleConfirmDeletePool(pool.id)}
+                        disabled={deletingPoolId === pool.id}
+                      >
+                        {deletingPoolId === pool.id ? "Deleting..." : "Confirm delete"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{ padding: "6px 14px", fontSize: "0.82rem" }}
+                        onClick={() => setConfirmDeletePoolId(null)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             ))}
           </div>
         )}
@@ -262,7 +414,8 @@ export function WorkspacePanel({
 
         <h3 style={{ margin: "0 0 6px", fontSize: "1rem" }}>Upload JSONL pool</h3>
         <p style={{ margin: "0 0 14px", fontSize: "0.82rem", color: "var(--text-secondary)" }}>
-          Limits: max 10 MB · max 100,000 lines · UTF-8 JSONL with <code>candidate_id</code>.
+          Limits: max {maxMbLabel} MB · max {limits.max_upload_lines.toLocaleString()} lines · UTF-8 JSONL with{" "}
+          <code>candidate_id</code>.
         </p>
 
         {uploadError && (
@@ -349,41 +502,60 @@ export function WorkspacePanel({
         {jds.length > 0 && (
           <div style={{ display: "grid", gap: 10, marginBottom: 24 }}>
             {jds.map((jd) => (
-              <button
-                key={jd.id}
-                type="button"
-                className="select-card"
-                aria-pressed={selectedJdId === jd.id}
-                onClick={() => onSelectJd(jd)}
-              >
-                <strong style={{ fontSize: "0.95rem" }}>{jd.title}</strong>
-                <p
-                  style={{
-                    margin: "4px 0 0",
-                    fontSize: "0.82rem",
-                    color: "var(--text-secondary)",
-                  }}
+              <div key={jd.id} style={{ display: "flex", gap: 8, alignItems: "stretch" }}>
+                <button
+                  type="button"
+                  className="select-card"
+                  style={{ flex: 1 }}
+                  aria-pressed={selectedJdId === jd.id}
+                  onClick={() => onSelectJd(jd)}
                 >
-                  {jd.slug} · YoE {String(jd.config_json.yoe_min ?? 4)}–
-                  {String(jd.config_json.yoe_max ?? 9)} yrs · BM25{" "}
-                  {Math.round(Number(jd.config_json.bm25_weight ?? 0.6) * 100)}%
-                </p>
-              </button>
+                  <strong style={{ fontSize: "0.95rem" }}>{jd.title}</strong>
+                  <p
+                    style={{
+                      margin: "4px 0 0",
+                      fontSize: "0.82rem",
+                      color: "var(--text-secondary)",
+                    }}
+                  >
+                    {jd.slug} · YoE {String(jd.config_json.yoe_min ?? 4)}–
+                    {String(jd.config_json.yoe_max ?? 9)} yrs · BM25{" "}
+                    {Math.round(Number(jd.config_json.bm25_weight ?? 0.6) * 100)}%
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  aria-label={`Edit ${jd.title}`}
+                  onClick={() => startEditJd(jd)}
+                >
+                  Edit
+                </button>
+              </div>
             ))}
           </div>
         )}
 
         <hr style={{ border: "none", borderTop: "1px solid var(--border-hairline)", margin: "20px 0" }} />
 
-        <h3 style={{ margin: "0 0 14px", fontSize: "1rem" }}>New job description</h3>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+          <h3 style={{ margin: 0, fontSize: "1rem" }}>
+            {editingJdId !== null ? "Edit job description" : "New job description"}
+          </h3>
+          {editingJdId !== null && (
+            <button type="button" className="btn-secondary" onClick={resetJdForm}>
+              Cancel edit
+            </button>
+          )}
+        </div>
 
-        {jdCreateError && (
+        {jdFormError && (
           <div className="alert-error" role="alert" style={{ marginBottom: 14 }}>
-            {jdCreateError}
+            {jdFormError}
           </div>
         )}
 
-        <form onSubmit={handleCreateJd} noValidate>
+        <form onSubmit={handleSaveJd} noValidate>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 12 }}>
             <div>
               <label htmlFor="jd-title" className="field-label">
@@ -397,11 +569,11 @@ export function WorkspacePanel({
                 value={jdTitle}
                 onChange={(e) => {
                   setJdTitle(e.target.value);
-                  if (!slugTouched) {
+                  if (!slugTouched && editingJdId === null) {
                     setJdSlug(slugifyTitle(e.target.value));
                   }
                 }}
-                disabled={creatingJd}
+                disabled={savingJd}
               />
             </div>
 
@@ -419,7 +591,7 @@ export function WorkspacePanel({
                   setSlugTouched(true);
                   setJdSlug(e.target.value);
                 }}
-                disabled={creatingJd}
+                disabled={savingJd || editingJdId !== null}
               />
             </div>
           </div>
@@ -435,7 +607,7 @@ export function WorkspacePanel({
               placeholder="Paste role responsibilities and technical expectations..."
               value={jdText}
               onChange={(e) => setJdText(e.target.value)}
-              disabled={creatingJd}
+              disabled={savingJd}
             />
           </div>
 
@@ -444,7 +616,7 @@ export function WorkspacePanel({
               display: "grid",
               gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
               gap: 10,
-              marginBottom: 16,
+              marginBottom: 12,
             }}
           >
             <div>
@@ -460,7 +632,7 @@ export function WorkspacePanel({
                 className="field-input"
                 value={bm25Weight}
                 onChange={(e) => setBm25Weight(Number(e.target.value))}
-                disabled={creatingJd}
+                disabled={savingJd}
               />
             </div>
             <div>
@@ -476,7 +648,7 @@ export function WorkspacePanel({
                 className="field-input"
                 value={yoeMin}
                 onChange={(e) => setYoeMin(Number(e.target.value))}
-                disabled={creatingJd}
+                disabled={savingJd}
               />
             </div>
             <div>
@@ -492,7 +664,7 @@ export function WorkspacePanel({
                 className="field-input"
                 value={yoeMax}
                 onChange={(e) => setYoeMax(Number(e.target.value))}
-                disabled={creatingJd}
+                disabled={savingJd}
               />
             </div>
             <div>
@@ -508,13 +680,48 @@ export function WorkspacePanel({
                 className="field-input"
                 value={yoePeak}
                 onChange={(e) => setYoePeak(Number(e.target.value))}
-                disabled={creatingJd}
+                disabled={savingJd}
               />
             </div>
           </div>
 
-          <button type="submit" className="btn-primary" disabled={creatingJd}>
-            {creatingJd ? "Saving JD..." : "Save job description"}
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 16 }}>
+            <div>
+              <label htmlFor="jd-role-signals" className="field-label">
+                Role signals (comma-separated)
+              </label>
+              <input
+                id="jd-role-signals"
+                type="text"
+                className="field-input"
+                placeholder="ml engineer, nlp, applied scientist"
+                value={roleSignalsInput}
+                onChange={(e) => setRoleSignalsInput(e.target.value)}
+                disabled={savingJd}
+              />
+            </div>
+            <div>
+              <label htmlFor="jd-penalty-firms" className="field-label">
+                Penalty firms (comma-separated)
+              </label>
+              <input
+                id="jd-penalty-firms"
+                type="text"
+                className="field-input"
+                placeholder="tcs, infosys, wipro"
+                value={penaltyFirmsInput}
+                onChange={(e) => setPenaltyFirmsInput(e.target.value)}
+                disabled={savingJd}
+              />
+            </div>
+          </div>
+
+          <button type="submit" className="btn-primary" disabled={savingJd}>
+            {savingJd
+              ? "Saving..."
+              : editingJdId !== null
+                ? "Update job description"
+                : "Save job description"}
           </button>
         </form>
       </section>

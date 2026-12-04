@@ -4,12 +4,36 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+def _normalize_keyword_list(values: list[str] | None) -> list[str] | None:
+    if values is None:
+        return None
+    if len(values) > 50:
+        raise ValueError("Maximum 50 keywords allowed")
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in values:
+        item = raw.strip().lower()
+        if not item:
+            continue
+        if len(item) > 64:
+            raise ValueError("Each keyword must be at most 64 characters")
+        if item not in seen:
+            seen.add(item)
+            cleaned.append(item)
+    return cleaned
 
 
 class HealthOut(BaseModel):
     status: str
     database: str | None = None
+
+
+class ConfigOut(BaseModel):
+    max_upload_bytes: int
+    max_upload_lines: int
 
 
 class RegisterRequest(BaseModel):
@@ -52,6 +76,29 @@ class JDCreate(BaseModel):
     yoe_min: float = Field(default=4.0, ge=0.0, le=50.0)
     yoe_max: float = Field(default=9.0, ge=0.0, le=50.0)
     yoe_peak: float = Field(default=7.0, gt=0.0, le=50.0)
+    role_signals: list[str] | None = None
+    penalty_firms: list[str] | None = None
+
+    @field_validator("role_signals", "penalty_firms")
+    @classmethod
+    def _validate_keywords(cls, v: list[str] | None) -> list[str] | None:
+        return _normalize_keyword_list(v)
+
+
+class JDUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=2, max_length=255)
+    jd_text: str | None = Field(default=None, min_length=10, max_length=50_000)
+    bm25_weight: float | None = Field(default=None, ge=0.0, le=1.0)
+    yoe_min: float | None = Field(default=None, ge=0.0, le=50.0)
+    yoe_max: float | None = Field(default=None, ge=0.0, le=50.0)
+    yoe_peak: float | None = Field(default=None, gt=0.0, le=50.0)
+    role_signals: list[str] | None = None
+    penalty_firms: list[str] | None = None
+
+    @field_validator("role_signals", "penalty_firms")
+    @classmethod
+    def _validate_keywords(cls, v: list[str] | None) -> list[str] | None:
+        return _normalize_keyword_list(v)
 
 
 class JDOut(BaseModel):

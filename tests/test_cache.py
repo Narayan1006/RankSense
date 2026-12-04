@@ -70,6 +70,60 @@ class TestPoolIndexCache(unittest.TestCase):
         self.assertEqual(len(r2.ranked), 10)
         self.assertIsNotNone(r1.ranked[0].feature_breakdown)
 
+    def test_same_cached_pool_ranks_differently_for_custom_role_signals_and_penalty_firms(
+        self,
+    ) -> None:
+        fixture = [
+            {
+                "candidate_id": "CAND_BACKEND",
+                "profile": {"current_title": "Senior Backend Engineer", "years_of_experience": 7.0},
+                "career_history": [
+                    {
+                        "title": "Senior Backend Engineer",
+                        "company": "Acme",
+                        "duration_months": 36,
+                        "description": "Built APIs.",
+                    }
+                ],
+                "redrob_signals": {"github_activity_score": 60, "recruiter_response_rate": 0.7},
+            },
+            {
+                "candidate_id": "CAND_ML",
+                "profile": {"current_title": "Senior ML Engineer", "years_of_experience": 7.0},
+                "career_history": [
+                    {
+                        "title": "Senior ML Engineer",
+                        "company": "CustomConsult",
+                        "duration_months": 36,
+                        "description": "Built models.",
+                    }
+                ],
+                "redrob_signals": {"github_activity_score": 60, "recruiter_response_rate": 0.7},
+            },
+        ]
+        idx = build_pool_index(fixture, content_hash="h1")
+        neutral_jd = "Senior Engineer"
+
+        cfg_ml = RankingConfig(
+            bm25_weight=0.0,
+            top_k=2,
+            top_n=2,
+            role_signals=frozenset({"ml engineer"}),
+            penalty_firms=frozenset(),
+        )
+        cfg_backend = RankingConfig(
+            bm25_weight=0.0,
+            top_k=2,
+            top_n=2,
+            role_signals=frozenset({"backend engineer"}),
+            penalty_firms=frozenset({"customconsult"}),
+        )
+
+        r_ml = rank_candidates(fixture, neutral_jd, config=cfg_ml, cached_index=idx)
+        r_be = rank_candidates(fixture, neutral_jd, config=cfg_backend, cached_index=idx)
+        self.assertEqual(r_ml.ranked[0].candidate_id, "CAND_ML")
+        self.assertEqual(r_be.ranked[0].candidate_id, "CAND_BACKEND")
+
 
 if __name__ == "__main__":
     unittest.main()

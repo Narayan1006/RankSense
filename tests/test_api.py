@@ -82,11 +82,16 @@ class TestRankSenseAPI(unittest.TestCase):
         with self.assertRaises(ValueError):
             Settings(environment="production", jwt_secret_key="")
 
-    def test_health_and_ready(self) -> None:
+    def test_health_ready_and_config(self) -> None:
         self.assertEqual(self.client.get("/health").status_code, 200)
         r_ready = self.client.get("/ready")
         self.assertEqual(r_ready.status_code, 200)
         self.assertEqual(r_ready.json()["database"], "connected")
+
+        r_cfg = self.client.get("/config")
+        self.assertEqual(r_cfg.status_code, 200)
+        self.assertEqual(r_cfg.json()["max_upload_bytes"], self.settings.max_upload_bytes)
+        self.assertEqual(r_cfg.json()["max_upload_lines"], self.settings.max_upload_lines)
 
     def test_register_cannot_escalate_role(self) -> None:
         resp = self.client.post(
@@ -285,6 +290,46 @@ class TestRankSenseAPI(unittest.TestCase):
         self.assertEqual(r_csv.status_code, 200)
         self.assertIn("feedback_label", r_csv.text)
         self.assertIn("neutral", r_csv.text)
+
+        # DELETE /pools/{id} blocked with 409 while referencing job exists
+        self.assertEqual(self.client.delete(f"/pools/{pool_id}", headers=hdr2).status_code, 403)
+        self.assertEqual(self.client.delete("/pools/99999", headers=hdr1).status_code, 404)
+        self.assertEqual(self.client.delete(f"/pools/{pool_id}", headers=hdr1).status_code, 409)
+
+        # Upload a second pool with no jobs, then delete it and verify .npz cache is removed
+        r_pool2 = self.client.post(
+            "/pools/upload",
+            headers=hdr1,
+            data={"name": "Disposable Pool"},
+            files={"file": ("p2.jsonl", cands, "application/jsonl")},
+        )
+        self.assertEqual(r_pool2.status_code, 201)
+        p2_id = r_pool2.json()["id"]
+        p2_cache = Path(r_pool2.json()["index_cache_path"])
+        self.assertTrue(p2_cache.exists())
+        self.assertEqual(self.client.delete(f"/pools/{p2_id}", headers=hdr1).status_code, 204)
+        self.assertFalse(p2_cache.exists())
+
+        # PATCH /jds/{id} with role_signals & penalty_firms + 403 cross-user check
+        self.assertEqual(
+            self.client.patch(f"/jds/{jd_id}", headers=hdr2, json={"title": "Hacked"}).status_code,
+            403,
+        )
+        r_patch = self.client.patch(
+            f"/jds/{jd_id}",
+            headers=hdr1,
+            json={
+                "title": "Principal ML Engineer",
+                "role_signals": ["  Staff ML ", "ML Engineer", "ml engineer"],
+                "penalty_firms": ["TCS"],
+            },
+        )
+        self.assertEqual(r_patch.status_code, 200)
+        self.assertEqual(r_patch.json()["title"], "Principal ML Engineer")
+        self.assertEqual(
+            r_patch.json()["config_json"]["role_signals"], ["staff ml", "ml engineer"]
+        )
+        self.assertEqual(r_patch.json()["config_json"]["penalty_firms"], ["tcs"])
 
     def test_startup_marks_interrupted_jobs_failed_and_safe_failure_message(self) -> None:
         from ranksense.api.app import create_app, execute_ranking_job

@@ -11,9 +11,17 @@ import numpy as np
 
 from ranksense.bm25 import BM25Retriever, build_candidate_text
 from ranksense.cache import CachedPoolIndex
-from ranksense.config import RankingConfig
+from ranksense.config import (
+    DEFAULT_CONSULTING_FIRMS,
+    DEFAULT_ROLE_SIGNALS,
+    RankingConfig,
+)
 from ranksense.features import (
     FEATURE_NAMES,
+    _consulting_penalty,
+    _safe_float,
+    _title_relevance,
+    _yoe_sweet_spot,
     compute_composite,
     extract_all_features,
     percentile_normalize,
@@ -166,7 +174,25 @@ def rank_candidates(
     # Stage 2: Behavioral feature extraction + RankNet scoring
     t_s2_start = time.perf_counter()
     if cached_index is not None:
-        normed = percentile_normalize(cached_index.raw_features)
+        raw_mat = cached_index.raw_features.copy()
+        if (
+            cfg.role_signals != DEFAULT_ROLE_SIGNALS
+            or cfg.penalty_firms != DEFAULT_CONSULTING_FIRMS
+            or cfg.yoe_min != 4.0
+            or cfg.yoe_max != 9.0
+            or cfg.yoe_peak != 7.0
+        ):
+            for idx, cand in enumerate(candidates):
+                profile = cand.get("profile") or {}
+                yoe = (
+                    max(0.0, _safe_float(profile.get("years_of_experience"), 0.0))
+                    if isinstance(profile, dict)
+                    else 0.0
+                )
+                raw_mat[idx, 7] = _yoe_sweet_spot(yoe, cfg)
+                raw_mat[idx, 8] = _title_relevance(cand, cfg.role_signals)
+                raw_mat[idx, 10] = _consulting_penalty(cand, cfg.penalty_firms)
+        normed = percentile_normalize(raw_mat)
     else:
         _, normed = extract_all_features(candidates, config=cfg)
     topk_normed = normed[top_k_idx]

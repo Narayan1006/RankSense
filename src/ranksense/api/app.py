@@ -31,11 +31,13 @@ from sqlalchemy.orm import Session
 from ranksense.api.logging_config import configure_logging
 from ranksense.api.rate_limit import SlidingWindowRateLimiter, rate_limit_dependency
 from ranksense.api.schemas import (
+    ConfigOut,
     FeedbackOut,
     FeedbackUpsertRequest,
     HealthOut,
     JDCreate,
     JDOut,
+    JDUpdate,
     JobAcceptedOut,
     JobStatusOut,
     LoginRequest,
@@ -67,7 +69,11 @@ from ranksense.cache import (
     load_pool_index,
     save_pool_index,
 )
-from ranksense.config import RankingConfig
+from ranksense.config import (
+    DEFAULT_CONSULTING_FIRMS,
+    DEFAULT_ROLE_SIGNALS,
+    RankingConfig,
+)
 from ranksense.data import load_candidates
 from ranksense.db.models import (
     Base,
@@ -159,12 +165,22 @@ def execute_ranking_job(job_id: int, session_factory, settings: Settings) -> Non
             db.commit()
 
             jd_cfg = jd.config_json or {}
+            raw_roles = jd_cfg.get("role_signals")
+            raw_firms = jd_cfg.get("penalty_firms")
             ranking_cfg = RankingConfig(
                 bm25_weight=job.bm25_weight,
                 top_n=job.top_n,
                 yoe_min=float(jd_cfg.get("yoe_min", 4.0)),
                 yoe_max=float(jd_cfg.get("yoe_max", 9.0)),
                 yoe_peak=float(jd_cfg.get("yoe_peak", 7.0)),
+                role_signals=(
+                    frozenset(raw_roles) if isinstance(raw_roles, list) else DEFAULT_ROLE_SIGNALS
+                ),
+                penalty_firms=(
+                    frozenset(raw_firms)
+                    if isinstance(raw_firms, list)
+                    else DEFAULT_CONSULTING_FIRMS
+                ),
             )
             model_arg = settings.model_path if job.mode == "ranknet" else None
             result = rank_candidates(
@@ -275,6 +291,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/health", response_model=HealthOut, tags=["system"])
     def health() -> HealthOut:
         return HealthOut(status="ok")
+
+    @app.get("/config", response_model=ConfigOut, tags=["system"])
+    def get_config(app_cfg: Settings = Depends(get_settings)) -> ConfigOut:
+        return ConfigOut(
+            max_upload_bytes=app_cfg.max_upload_bytes,
+            max_upload_lines=app_cfg.max_upload_lines,
+        )
 
     @app.get("/ready", response_model=HealthOut, tags=["system"])
     def ready(db: Session = Depends(get_db_session)) -> JSONResponse | HealthOut:
@@ -392,19 +415,61 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> JobDescription:
         if db.scalar(select(JobDescription).where(JobDescription.slug == payload.slug)) is not None:
             raise HTTPException(status_code=409, detail="JD slug already exists")
+        cfg_json: dict = {
+            "bm25_weight": payload.bm25_weight,
+            "yoe_min": payload.yoe_min,
+            "yoe_max": payload.yoe_max,
+            "yoe_peak": payload.yoe_peak,
+        }
+        if payload.role_signals is not None:
+            cfg_json["role_signals"] = payload.role_signals
+        if payload.penalty_firms is not None:
+            cfg_json["penalty_firms"] = payload.penalty_firms
+
         jd = JobDescription(
             slug=payload.slug,
             title=payload.title,
             jd_text=payload.jd_text,
-            config_json={
-                "bm25_weight": payload.bm25_weight,
-                "yoe_min": payload.yoe_min,
-                "yoe_max": payload.yoe_max,
-                "yoe_peak": payload.yoe_peak,
-            },
+            config_json=cfg_json,
             created_by_id=current_user.id,
         )
         db.add(jd)
+        db.commit()
+        db.refresh(jd)
+        return jd
+
+    @app.patch("/jds/{jd_id}", response_model=JDOut, tags=["jds"])
+    def update_jd(
+        jd_id: int,
+        payload: JDUpdate,
+        db: Session = Depends(get_db_session),
+        current_user: User = Depends(get_current_user),
+    ) -> JobDescription:
+        jd = db.get(JobDescription, jd_id)
+        if jd is None:
+            raise HTTPException(status_code=404, detail="Job description not found")
+        _assert_owner_or_admin(jd.created_by_id, current_user, "job description")
+
+        if payload.title is not None:
+            jd.title = payload.title
+        if payload.jd_text is not None:
+            jd.jd_text = payload.jd_text
+
+        cfg_json = dict(jd.config_json or {})
+        if payload.bm25_weight is not None:
+            cfg_json["bm25_weight"] = payload.bm25_weight
+        if payload.yoe_min is not None:
+            cfg_json["yoe_min"] = payload.yoe_min
+        if payload.yoe_max is not None:
+            cfg_json["yoe_max"] = payload.yoe_max
+        if payload.yoe_peak is not None:
+            cfg_json["yoe_peak"] = payload.yoe_peak
+        if payload.role_signals is not None:
+            cfg_json["role_signals"] = payload.role_signals
+        if payload.penalty_firms is not None:
+            cfg_json["penalty_firms"] = payload.penalty_firms
+        jd.config_json = cfg_json
+
         db.commit()
         db.refresh(jd)
         return jd
@@ -526,6 +591,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         db.commit()
         db.refresh(pool)
         return pool
+
+    @app.delete("/pools/{pool_id}", status_code=204, tags=["pools"])
+    def delete_pool(
+        pool_id: int,
+        db: Session = Depends(get_db_session),
+        current_user: User = Depends(get_current_user),
+        app_cfg: Settings = Depends(get_settings),
+    ) -> None:
+        pool = db.get(CandidatePool, pool_id)
+        if pool is None:
+            raise HTTPException(status_code=404, detail="Candidate pool not found")
+        _assert_owner_or_admin(pool.created_by_id, current_user, "candidate pool")
+
+        referencing_job = db.scalar(
+            select(RankingJob.id).where(RankingJob.pool_id == pool_id).limit(1)
+        )
+        if referencing_job is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot delete pool while ranking jobs reference it.",
+            )
+
+        # Build cache path server-side only; never trust stored cache path blindly
+        upload_root = Path(app_cfg.upload_dir).resolve()
+        server_cache_path = (upload_root / "cache" / f"pool_{pool.id}.npz").resolve()
+        if server_cache_path.is_relative_to(upload_root) and server_cache_path.exists():
+            server_cache_path.unlink(missing_ok=True)
+
+        src_path = Path(pool.source_filename).resolve()
+        if src_path.is_relative_to(upload_root) and src_path.exists():
+            src_path.unlink(missing_ok=True)
+
+        db.delete(pool)
+        db.commit()
 
     # ------------------------------------------------------------------
     # Background Ranking Jobs

@@ -1,9 +1,11 @@
 import type {
+  ConfigOut,
   FeedbackOut,
   FeedbackUpsertRequest,
   HealthOut,
   JDCreate,
   JDOut,
+  JDUpdate,
   JobAcceptedOut,
   JobStatusOut,
   LoginRequest,
@@ -180,6 +182,10 @@ export class RankSenseClient {
     return this.request<HealthOut>("/ready", {}, { auth: false });
   }
 
+  getConfig(): Promise<ConfigOut> {
+    return this.request<ConfigOut>("/config", {}, { auth: false });
+  }
+
   // Auth
   register(payload: RegisterRequest): Promise<UserOut> {
     return this.request<UserOut>(
@@ -216,6 +222,13 @@ export class RankSenseClient {
     return this.request<JDOut>("/jds", { method: "POST", body: JSON.stringify(payload) });
   }
 
+  updateJD(jdId: number, payload: JDUpdate): Promise<JDOut> {
+    return this.request<JDOut>(`/jds/${jdId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+  }
+
   deleteJD(jdId: number): Promise<void> {
     return this.request<void>(`/jds/${jdId}`, { method: "DELETE" });
   }
@@ -230,6 +243,10 @@ export class RankSenseClient {
     form.append("name", name);
     form.append("file", file);
     return this.request<PoolOut>("/pools/upload", { method: "POST", body: form });
+  }
+
+  deletePool(poolId: number): Promise<void> {
+    return this.request<void>(`/pools/${poolId}`, { method: "DELETE" });
   }
 
   // Ranking Jobs & Results

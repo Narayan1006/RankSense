@@ -5,6 +5,11 @@ export interface HealthOut {
   database?: string | null;
 }
 
+export interface ConfigOut {
+  max_upload_bytes: number;
+  max_upload_lines: number;
+}
+
 export interface UserOut {
   id: number;
   email: string;
@@ -37,6 +42,19 @@ export interface JDCreate {
   yoe_min?: number;
   yoe_max?: number;
   yoe_peak?: number;
+  role_signals?: string[];
+  penalty_firms?: string[];
+}
+
+export interface JDUpdate {
+  title?: string;
+  jd_text?: string;
+  bm25_weight?: number;
+  yoe_min?: number;
+  yoe_max?: number;
+  yoe_peak?: number;
+  role_signals?: string[];
+  penalty_firms?: string[];
 }
 
 export interface JDOut {

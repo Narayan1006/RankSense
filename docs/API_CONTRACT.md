@@ -28,6 +28,10 @@ Authentication: Bearer JWT (`Authorization: Bearer <access_token>`) on all prote
 - **Auth:** None
 - **200:** `{"status": "ok"}`
 
+### `GET /config`
+- **Auth:** None
+- **200:** `{"max_upload_bytes": 10485760, "max_upload_lines": 100000}`
+
 ### `GET /ready`
 - **Auth:** None
 - **200:** `{"status": "ready", "database": "connected"}`
@@ -75,10 +79,18 @@ Authentication: Bearer JWT (`Authorization: Bearer <access_token>`) on all prote
     "bm25_weight": 0.6,
     "yoe_min": 4.0,
     "yoe_max": 9.0,
-    "yoe_peak": 7.0
+    "yoe_peak": 7.0,
+    "role_signals": ["machine learning", "nlp"],
+    "penalty_firms": ["tcs", "infosys"]
   }
   ```
+  *(Note: `role_signals` and `penalty_firms` are optional; max 50 items, trimmed, lowercased, max 64 chars each.)*
 - **201:** `JDOut`
+
+### `PATCH /jds/{jd_id}`
+- **Auth:** Bearer (owner or `admin`; `403` cross-user, `404` missing)
+- **Body:** Partial `JDCreate` fields (`title`, `jd_text`, `bm25_weight`, `yoe_min`, `yoe_max`, `yoe_peak`, `role_signals`, `penalty_firms`)
+- **200:** `JDOut`
 
 ### `DELETE /jds/{jd_id}`
 - **Auth:** Bearer (`role == "admin"` only; `403` for recruiters)
@@ -97,6 +109,11 @@ Authentication: Bearer JWT (`Authorization: Bearer <access_token>`) on all prote
 - **Content-Type:** `multipart/form-data` (`name`: string, `file`: `.jsonl`)
 - **Side Effect:** Validates every line, writes `.jsonl`, and builds/saves the cached `.npz` BM25 + behavioral feature index once.
 - **201:** `PoolOut`
+
+### `DELETE /pools/{pool_id}`
+- **Auth:** Bearer (owner or `admin`; `403` cross-user, `404` missing)
+- **Behavior:** Removes the pool row and its server-side `.npz` cache + uploaded `.jsonl` file. Returns `409 Conflict` if any `RankingJob` references this pool.
+- **204:** Empty body
 
 ---
 
