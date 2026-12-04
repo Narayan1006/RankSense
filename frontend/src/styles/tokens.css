@@ -1,0 +1,38 @@
+:root {
+  /* Warm white & butter-yellow editorial palette */
+  --bg-page: #FFFDF6;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #FAF6EA;
+  --accent-primary: #FFD84D;
+  --accent-tint: #FFF1B8;
+  --accent-detail: #F2B705;
+  --accent-ink: #1C1A14;
+
+  /* Ink & hairline dividers */
+  --text-primary: #1C1A14;
+  --text-secondary: #7A7565;
+  --border-hairline: rgba(28, 26, 20, 0.10);
+  --border-strong: rgba(28, 26, 20, 0.20);
+
+  /* Semantic status */
+  --status-success-bg: #ECFDF3;
+  --status-success-text: #166534;
+  --status-error-bg: #FEF2F2;
+  --status-error-text: #991B1B;
+  --status-warn-bg: #FFFBEB;
+  --status-warn-text: #92400E;
+
+  /* Typography */
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-serif: "Instrument Serif", Georgia, serif;
+
+  /* Radii & soft shadows */
+  --radius-lg: 24px;
+  --radius-xl: 32px;
+  --radius-pill: 9999px;
+  --shadow-soft: 0 10px 30px -12px rgba(28, 26, 20, 0.08), 0 2px 6px -2px rgba(28, 26, 20, 0.04);
+  --shadow-lift: 0 18px 36px -14px rgba(28, 26, 20, 0.12);
+
+  /* Focus ring (AA contrast) */
+  --focus-ring: 0 0 0 3px #FFFDF6, 0 0 0 5px #1C1A14;
+}
