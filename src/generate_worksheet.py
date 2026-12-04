@@ -96,9 +96,8 @@ def main() -> None:
             merge_existing=not args.no_merge,
             model_jd_config=model_jd_config,
         )
-    except RuntimeError as exc:
+    except (RuntimeError, ValueError) as exc:
         print(f"[worksheet] ERROR: {exc}", file=sys.stderr)
-        print("[worksheet] Pass --allow-partial only for a non-final draft.", file=sys.stderr)
         sys.exit(1)
 
     print(f"[worksheet] Wrote {total} blind rows -> {args.out}")

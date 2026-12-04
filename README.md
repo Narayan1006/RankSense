@@ -166,6 +166,21 @@ See [TECHNICAL_REPORT.md](TECHNICAL_REPORT.md) for full analysis.
 
 ---
 
+## Labeling Protocol
+
+Human relevance judgments for evaluation are collected using a blind pooled worksheet (`data/labeling_worksheet.csv` → `data/labeling_worksheet_labeled.csv` → `data/eval_labels.jsonl` via `scripts/worksheet_to_labels.py`):
+
+- **Relevance Rubric:**
+  - `3` = Shortlist immediately
+  - `2` = Strong fit with minor gaps
+  - `1` = Adjacent or weak fit
+  - `0` = Not a fit
+- **Labeler:** Single labeler
+- **Blinding:** Labels are assigned blind to system scores, rank positions, and which retrieval/ranking mode surfaced the candidate.
+- **Labeling Date:** `[ADD_DATE]`
+
+---
+
 ## FastAPI Service & Current Limits
 
 Run the API locally (after `cp .env.example .env` and `alembic upgrade head`):

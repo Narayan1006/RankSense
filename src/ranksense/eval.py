@@ -354,6 +354,10 @@ def generate_blind_worksheet(
     Returns (total_rows_written, warnings).
     """
     out_path = Path(out_csv)
+    if "_labeled" in out_path.name.lower():
+        raise ValueError(
+            f"Refusing to overwrite protected labeled worksheet path: '{out_path}'"
+        )
     existing_labels: dict[tuple[str, str], str] = {}
     if merge_existing and out_path.exists():
         with out_path.open("r", encoding="utf-8", newline="") as f:

@@ -78,6 +78,18 @@ def main() -> None:
         f"[evaluate] Candidates={len(loaded.candidates)}  "
         f"Labels={len(labels)} (jd_id={args.jd_id})  Scope={mode_desc}"
     )
+    cand_id_set = {str(c.get("candidate_id", "")) for c in loaded.candidates}
+    found_labels = sum(1 for cid in labels if cid in cand_id_set)
+    coverage = (found_labels / len(labels)) if labels else 0.0
+    print(
+        f"[evaluate] Label coverage: {found_labels}/{len(labels)} "
+        f"({coverage:.1%}) labeled candidate_ids found in {args.candidates}"
+    )
+    if coverage < 0.90:
+        print(
+            f"[evaluate] WARNING: Only {found_labels}/{len(labels)} ({coverage:.1%}) "
+            "labeled candidate_ids found (< 90%) — missing IDs count as relevance=0 in full_corpus!"
+        )
     print(f"[evaluate] Model={args.model}  Metadata=({meta_str})")
     if model_jd_config != args.jd_id:
         print(

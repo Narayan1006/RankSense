@@ -397,5 +397,83 @@ class TestTrainingSplitAndWorksheetGuard(unittest.TestCase):
             out_path.unlink(missing_ok=True)
 
 
+class TestWorksheetToLabelsAndProtection(unittest.TestCase):
+    def test_generate_worksheet_refuses_to_overwrite_labeled_file(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        cands = load_candidates(root / "data" / "sample_demo.jsonl").candidates[:10]
+        jds = [
+            (
+                "backend_senior",
+                (root / "data" / "job_description_backend.txt").read_text(encoding="utf-8"),
+                get_config_for_jd("backend_senior"),
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            protected = Path(tmp) / "data_labeling_worksheet_labeled.csv"
+            with self.assertRaises(ValueError):
+                generate_blind_worksheet(
+                    candidates=cands,
+                    jds=jds,
+                    out_csv=protected,
+                    require_all_modes=False,
+                )
+
+    def test_worksheet_to_labels_validation_cases(self) -> None:
+        scripts_dir = str(Path(__file__).resolve().parents[1] / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        from worksheet_to_labels import convert_worksheet_to_labels
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            out_jsonl = tmp_dir / "eval_labels.jsonl"
+
+            # 1. Valid complete CSV
+            valid_csv = tmp_dir / "valid.csv"
+            valid_csv.write_text(
+                "jd_id,candidate_id,title,relevance\n"
+                "jd1,C1,ML Eng,3\n"
+                "jd1,C2,Analyst,0\n",
+                encoding="utf-8",
+            )
+            written, skipped = convert_worksheet_to_labels(valid_csv, out_jsonl)
+            self.assertEqual((written, skipped), (2, 0))
+
+            # 2. Blank rows rejected without allow_partial, accepted with allow_partial
+            partial_csv = tmp_dir / "partial.csv"
+            partial_csv.write_text(
+                "jd_id,candidate_id,title,relevance\n"
+                "jd1,C1,ML Eng,3\n"
+                "jd1,C2,Analyst,\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                convert_worksheet_to_labels(partial_csv, out_jsonl, allow_partial=False)
+            written, skipped = convert_worksheet_to_labels(
+                partial_csv, out_jsonl, allow_partial=True
+            )
+            self.assertEqual((written, skipped), (1, 1))
+
+            # 3. Invalid relevance (4 or non-int)
+            bad_rel_csv = tmp_dir / "bad_rel.csv"
+            bad_rel_csv.write_text(
+                "jd_id,candidate_id,title,relevance\njd1,C1,ML Eng,4\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                convert_worksheet_to_labels(bad_rel_csv, out_jsonl)
+
+            # 4. Duplicate (jd_id, candidate_id)
+            dup_csv = tmp_dir / "dup.csv"
+            dup_csv.write_text(
+                "jd_id,candidate_id,title,relevance\n"
+                "jd1,C1,ML Eng,3\n"
+                "jd1,C1,ML Eng,2\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                convert_worksheet_to_labels(dup_csv, out_jsonl)
+
+
 if __name__ == "__main__":
     unittest.main()
