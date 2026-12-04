@@ -2,14 +2,18 @@ import { useMemo, useState } from "react";
 import { RankSenseClient } from "./api/client";
 import type { JDOut, JobStatusOut, PoolOut, UserOut } from "./api/types";
 import { AuthScreen } from "./components/AuthScreen";
+import { JobHistoryPanel } from "./components/JobHistoryPanel";
 import { ResultsPanel } from "./components/ResultsPanel";
 import { RunRankingPanel } from "./components/RunRankingPanel";
 import { WorkspacePanel } from "./components/WorkspacePanel";
 import "./styles/global.css";
 
+type ActiveTab = "workspace" | "history";
+
 export function App() {
   const [user, setUser] = useState<UserOut | null>(null);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<ActiveTab>("workspace");
   const [selectedPool, setSelectedPool] = useState<PoolOut | null>(null);
   const [selectedJd, setSelectedJd] = useState<JDOut | null>(null);
   const [completedJob, setCompletedJob] = useState<JobStatusOut | null>(null);
@@ -31,6 +35,7 @@ export function App() {
     setSelectedPool(null);
     setSelectedJd(null);
     setCompletedJob(null);
+    setActiveTab("workspace");
     setSessionNotice(null);
   }
 
@@ -58,7 +63,7 @@ export function App() {
           gap: 16,
           paddingBottom: 20,
           borderBottom: "1px solid var(--border-hairline)",
-          marginBottom: 32,
+          marginBottom: 28,
         }}
       >
         <div>
@@ -77,7 +82,28 @@ export function App() {
             Recruiting <span className="serif-accent">workspace</span>
           </h1>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <div className="pill-tabs" role="tablist" aria-label="Workspace views">
+            <button
+              type="button"
+              role="tab"
+              className="pill-tab"
+              aria-selected={activeTab === "workspace"}
+              onClick={() => setActiveTab("workspace")}
+            >
+              Workspace
+            </button>
+            <button
+              type="button"
+              role="tab"
+              className="pill-tab"
+              aria-selected={activeTab === "history"}
+              onClick={() => setActiveTab("history")}
+            >
+              Job history
+            </button>
+          </div>
           <span style={{ fontSize: "0.9rem", color: "var(--text-secondary)" }}>{user.email}</span>
           <button type="button" className="btn-secondary" onClick={handleSignOut}>
             Sign out
@@ -85,22 +111,34 @@ export function App() {
         </div>
       </header>
 
-      <WorkspacePanel
-        client={client}
-        selectedPoolId={selectedPool?.id ?? null}
-        selectedJdId={selectedJd?.id ?? null}
-        onSelectPool={setSelectedPool}
-        onSelectJd={setSelectedJd}
-      />
+      {activeTab === "workspace" ? (
+        <>
+          <WorkspacePanel
+            client={client}
+            selectedPoolId={selectedPool?.id ?? null}
+            selectedJdId={selectedJd?.id ?? null}
+            onSelectPool={setSelectedPool}
+            onSelectJd={setSelectedJd}
+          />
 
-      <RunRankingPanel
-        client={client}
-        selectedPool={selectedPool}
-        selectedJd={selectedJd}
-        onJobSucceeded={setCompletedJob}
-      />
+          <RunRankingPanel
+            client={client}
+            selectedPool={selectedPool}
+            selectedJd={selectedJd}
+            onJobSucceeded={setCompletedJob}
+          />
 
-      {completedJob && <ResultsPanel client={client} job={completedJob} />}
+          {completedJob && <ResultsPanel client={client} job={completedJob} />}
+        </>
+      ) : (
+        <JobHistoryPanel
+          client={client}
+          onSelectJob={(job) => {
+            setCompletedJob(job);
+            setActiveTab("workspace");
+          }}
+        />
+      )}
     </main>
   );
 }
