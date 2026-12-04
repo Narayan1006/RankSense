@@ -195,7 +195,7 @@ def rank_candidates(
     )
 
     items: list[RankedCandidate] = []
-    for pos, final_score in zip(top_n_pos, final_scores):
+    for pos, final_score in zip(top_n_pos, final_scores, strict=True):
         cand_idx = int(top_k_idx[pos])
         cand = candidates[cand_idx]
         items.append(

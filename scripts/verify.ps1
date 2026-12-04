@@ -12,7 +12,6 @@ if (-not (Test-Path ".venv")) {
 }
 
 $VenvPy = Join-Path $RepoRoot ".venv\Scripts\python.exe"
-$VenvAlembic = Join-Path $RepoRoot ".venv\Scripts\alembic.exe"
 
 Write-Host "[verify] Installing CPU PyTorch and project dependencies ..."
 & $VenvPy -m pip install --upgrade pip
@@ -24,9 +23,9 @@ $env:JWT_SECRET_KEY = "verify-script-temporary-secret-32chars-min"
 
 try {
     Write-Host "[verify] Running Alembic upgrade -> downgrade -> upgrade ..."
-    & $VenvAlembic upgrade head
-    & $VenvAlembic downgrade base
-    & $VenvAlembic upgrade head
+    & $VenvPy -m alembic upgrade head
+    & $VenvPy -m alembic downgrade base
+    & $VenvPy -m alembic upgrade head
 
     Write-Host "[verify] Running idempotent seed script twice ..."
     & $VenvPy -m ranksense.db.seed
