@@ -24,7 +24,9 @@ def main() -> None:
         "--model", default="models/model.pt", help="Path to trained RankNet weights"
     )
     ap.add_argument("--top-k", type=int, default=1000, help="BM25 pool size (default: 1000)")
-    ap.add_argument("--top-n", type=int, default=100, help="Number of top candidates (default: 100)")
+    ap.add_argument(
+        "--top-n", type=int, default=100, help="Number of top candidates (default: 100)"
+    )
     ap.add_argument(
         "--bm25-weight",
         type=float,

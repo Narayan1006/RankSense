@@ -40,6 +40,7 @@ class TestDatabaseConfig(unittest.TestCase):
 class TestDatabaseORM(unittest.TestCase):
     def test_create_tables_seed_and_job_lifecycle(self) -> None:
         from sqlalchemy import select
+
         from ranksense.db.models import Base, JobDescription, RankingJob, RankingResult
         from ranksense.db.seed import seed_database
         from ranksense.db.session import create_db_engine, create_session_factory
@@ -91,6 +92,7 @@ class TestDatabaseORM(unittest.TestCase):
         from alembic import command
         from alembic.config import Config
         from sqlalchemy import inspect
+
         from ranksense.db.models import Base
         from ranksense.db.session import create_db_engine
 

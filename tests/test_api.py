@@ -29,6 +29,7 @@ except ImportError:
 class TestRankSenseAPI(unittest.TestCase):
     def setUp(self) -> None:
         from fastapi.testclient import TestClient
+
         from ranksense.api.app import create_app
         from ranksense.api.settings import Settings
 
