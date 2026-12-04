@@ -11,11 +11,13 @@ from typing import Any, Literal
 
 import numpy as np
 
+from scipy.stats import spearmanr
+
 from ranksense.bm25 import BM25Retriever, build_candidate_text
 from ranksense.config import RankingConfig
 from ranksense.features import compute_composite, extract_all_features
 
-RankingMode = Literal["bm25_only", "heuristic_composite", "ranknet"]
+RankingMode = Literal["random", "bm25_only", "heuristic_composite", "ranknet"]
 
 
 @dataclass(frozen=True)
@@ -193,6 +195,7 @@ def rank_with_mode(
     mode: RankingMode,
     model_path: str | Path | None = None,
     config: RankingConfig | None = None,
+    seed: int = 42,
 ) -> list[str]:
     """Return ordered candidate_ids for a baseline mode (no silent fallback)."""
     cfg = config or RankingConfig()
@@ -200,13 +203,18 @@ def rank_with_mode(
     if n_cands == 0:
         return []
 
+    cand_ids = [str(c.get("candidate_id", "")) for c in candidates]
+
+    if mode == "random":
+        rng = np.random.default_rng(seed)
+        perm = rng.permutation(n_cands)
+        return [cand_ids[int(i)] for i in perm]
+
     corpus = [build_candidate_text(c) for c in candidates]
     bm25 = BM25Retriever().fit(corpus)
     bm25_raw = bm25.score_all(jd_text)
     b_min, b_max = float(bm25_raw.min()), float(bm25_raw.max())
     bm25_norm = (bm25_raw - b_min) / (b_max - b_min + 1e-9)
-
-    cand_ids = [str(c.get("candidate_id", "")) for c in candidates]
 
     if mode == "bm25_only":
         order = sorted(range(n_cands), key=lambda i: (-float(bm25_norm[i]), cand_ids[i]))
@@ -228,7 +236,12 @@ def rank_with_mode(
             from ranksense.model import load_model, predict_scores
 
             model = load_model(model_path, device="cpu")
-            stage2_scores = predict_scores(model, topk_normed)
+            raw_logits = predict_scores(model, topk_normed)
+            r_min, r_max = float(raw_logits.min()), float(raw_logits.max())
+            if r_max > r_min:
+                stage2_scores = ((raw_logits - r_min) / (r_max - r_min)).astype(np.float32)
+            else:
+                stage2_scores = np.zeros_like(raw_logits, dtype=np.float32)
         except Exception as exc:
             raise RuntimeError(
                 f"Real RankNet evaluation failed (refusing composite fallback): {exc}"
@@ -256,7 +269,7 @@ def evaluate_baselines(
     candidates: list[dict[str, Any]],
     jd_text: str,
     relevance_map: dict[str, int],
-    modes: tuple[RankingMode, ...] = ("bm25_only", "heuristic_composite", "ranknet"),
+    modes: tuple[RankingMode, ...] = ("random", "bm25_only", "heuristic_composite", "ranknet"),
     model_path: str | Path | None = None,
     config: RankingConfig | None = None,
     k: int = 10,
@@ -297,6 +310,27 @@ def evaluate_baselines(
             latency_seconds=elapsed,
         )
     return results
+
+
+def compute_mode_spearman(
+    rankings: dict[RankingMode, list[str]],
+) -> dict[tuple[RankingMode, RankingMode], float]:
+    """Compute pairwise Spearman rank correlation across evaluated modes."""
+    modes = list(rankings.keys())
+    if not modes:
+        return {}
+    ref_ids = rankings[modes[0]]
+    rank_vectors: dict[RankingMode, list[int]] = {}
+    for mode, ordered_ids in rankings.items():
+        pos = {cid: idx for idx, cid in enumerate(ordered_ids)}
+        rank_vectors[mode] = [pos[cid] for cid in ref_ids]
+
+    corrs: dict[tuple[RankingMode, RankingMode], float] = {}
+    for m1 in modes:
+        for m2 in modes:
+            val = float(spearmanr(rank_vectors[m1], rank_vectors[m2]).statistic)
+            corrs[(m1, m2)] = 0.0 if math.isnan(val) else val
+    return corrs
 
 
 def generate_blind_worksheet(

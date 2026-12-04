@@ -176,6 +176,12 @@ def rank_candidates(
     if ranknet_sc is None:
         used_fallback = True
         ranknet_sc = compute_composite(topk_normed)
+    elif ranknet_sc.size > 0:
+        r_min, r_max = float(ranknet_sc.min()), float(ranknet_sc.max())
+        if r_max > r_min:
+            ranknet_sc = ((ranknet_sc - r_min) / (r_max - r_min)).astype(np.float32)
+        else:
+            ranknet_sc = np.zeros_like(ranknet_sc, dtype=np.float32)
 
     stage2_seconds = time.perf_counter() - t_s2_start
 

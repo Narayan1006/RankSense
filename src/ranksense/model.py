@@ -11,7 +11,7 @@ from ranksense.features import NUM_FEATURES
 
 
 class RankNet(nn.Module):
-    """3-layer MLP for pairwise candidate re-ranking."""
+    """3-layer MLP outputting raw unbounded relevance logits for pairwise LTR."""
 
     def __init__(self, in_features: int = NUM_FEATURES) -> None:
         super().__init__()
@@ -22,7 +22,6 @@ class RankNet(nn.Module):
             nn.Linear(64, 32),
             nn.ReLU(),
             nn.Linear(32, 1),
-            nn.Sigmoid(),
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -38,9 +37,10 @@ def pairwise_loss(
     score_j: torch.Tensor,
     label: torch.Tensor,
 ) -> torch.Tensor:
-    """RankNet pairwise BCE loss (label=1 if i > j, 0 if j > i, 0.5 if tied)."""
-    diff = score_i - score_j
-    return nn.functional.binary_cross_entropy(torch.sigmoid(diff), label, reduction="mean")
+    """RankNet pairwise BCE-with-logits loss on raw score differences."""
+    return nn.functional.binary_cross_entropy_with_logits(
+        score_i - score_j, label, reduction="mean"
+    )
 
 
 def load_model(path: str | Path, device: str = "cpu") -> RankNet:
@@ -53,7 +53,7 @@ def load_model(path: str | Path, device: str = "cpu") -> RankNet:
 
 
 def predict_scores(model: RankNet, normed_matrix: np.ndarray) -> np.ndarray:
-    """Run inference on normalized features (N, 11) -> (N,) float32 scores."""
+    """Run inference on normalized features (N, 11) -> (N,) float32 raw logits."""
     if normed_matrix.size == 0:
         return np.zeros(0, dtype=np.float32)
     t = torch.tensor(normed_matrix, dtype=torch.float32)

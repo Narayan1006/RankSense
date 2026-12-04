@@ -33,17 +33,25 @@ def main() -> None:
 
     from ranksense.config import get_config_for_jd
     from ranksense.data import load_candidates
-    from ranksense.eval import evaluate_baselines, load_eval_labels
+    from ranksense.eval import (
+        RankingMode,
+        compute_mode_spearman,
+        evaluate_baselines,
+        load_eval_labels,
+        rank_with_mode,
+    )
 
     candidates_path = repo_root / "data" / "sample_demo.jsonl"
     jd_path = repo_root / "data" / "job_description.txt"
     labels_path = repo_root / "data" / "eval_labels_draft.jsonl"
-    model_path = repo_root / "models" / "model.pt"
+    v2_path = repo_root / "models" / "ranknet_v2.pt"
+    model_path = v2_path if v2_path.exists() else (repo_root / "models" / "model.pt")
 
     cands = load_candidates(candidates_path).candidates
     jd_text = jd_path.read_text(encoding="utf-8")
     labels = load_eval_labels(labels_path, jd_id="redrob_senior_ml")
     cfg = get_config_for_jd("redrob_senior_ml")
+    modes: tuple[RankingMode, ...] = ("random", "bm25_only", "heuristic_composite", "ranknet")
 
     for labeled_only in (False, True):
         scope = "labeled_only" if labeled_only else "full_corpus (unlabeled=0)"
@@ -54,7 +62,7 @@ def main() -> None:
             candidates=cands,
             jd_text=jd_text,
             relevance_map=labels,
-            modes=("bm25_only", "heuristic_composite", "ranknet"),
+            modes=modes,
             model_path=model_path,
             config=cfg,
             labeled_only=labeled_only,
@@ -65,6 +73,16 @@ def main() -> None:
                 f"{mode:<22} {ndcg_str:<24} {res.mrr:>7.4f} {res.precision_at_5:>7.4f} "
                 f"{res.latency_seconds:>8.3f}"
             )
+
+    rankings = {
+        m: rank_with_mode(cands, jd_text, mode=m, model_path=model_path, config=cfg)
+        for m in modes
+    }
+    corrs = compute_mode_spearman(rankings)
+    print("\nSpearman Rank Correlation Across Modes:")
+    print(f"{'':<22}" + "".join(f"{m:>20}" for m in modes))
+    for m1 in modes:
+        print(f"{m1:<22}" + "".join(f"{corrs[(m1, m2)]:>20.4f}" for m2 in modes))
 
 
 if __name__ == "__main__":

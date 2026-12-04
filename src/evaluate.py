@@ -1,4 +1,4 @@
-"""Offline baseline comparison CLI: BM25-only vs Heuristic Composite vs RankNet."""
+"""Offline baseline comparison CLI: random vs BM25-only vs Heuristic Composite vs RankNet."""
 from __future__ import annotations
 
 import argparse
@@ -11,12 +11,18 @@ if _SRC_DIR not in sys.path:
 
 from ranksense.config import get_config_for_jd
 from ranksense.data import load_candidates
-from ranksense.eval import evaluate_baselines, load_eval_labels
+from ranksense.eval import (
+    RankingMode,
+    compute_mode_spearman,
+    evaluate_baselines,
+    load_eval_labels,
+    rank_with_mode,
+)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(
-        description="Evaluate BM25-only vs Heuristic Composite vs RankNet."
+        description="Evaluate random vs BM25-only vs Heuristic Composite vs RankNet."
     )
     ap.add_argument("--candidates", default="data/sample_demo.jsonl")
     ap.add_argument("--jd", default="data/job_description.txt")
@@ -61,7 +67,10 @@ def main() -> None:
     print(f"{'Mode':<22} {'NDCG@10 (95% CI)':<24} {'MRR':>7} {'P@5':>7} {'Time(s)':>8}  Top-3 IDs")
     print("-" * 100)
 
-    for mode in ("bm25_only", "heuristic_composite", "ranknet"):
+    all_modes: tuple[RankingMode, ...] = ("random", "bm25_only", "heuristic_composite", "ranknet")
+    rankings: dict[RankingMode, list[str]] = {}
+
+    for mode in all_modes:
         try:
             res = evaluate_baselines(
                 candidates=loaded.candidates,
@@ -72,6 +81,13 @@ def main() -> None:
                 config=cfg,
                 labeled_only=args.labeled_only,
             )[mode]
+            rankings[mode] = rank_with_mode(
+                candidates=loaded.candidates,
+                jd_text=jd_text,
+                mode=mode,
+                model_path=args.model,
+                config=cfg,
+            )
             ndcg_str = f"{res.ndcg_at_10:.4f} [{res.ndcg_ci_low:.3f}, {res.ndcg_ci_high:.3f}]"
             print(
                 f"{mode:<22} {ndcg_str:<24} {res.mrr:>7.4f} {res.precision_at_5:>7.4f} "
@@ -79,6 +95,16 @@ def main() -> None:
             )
         except RuntimeError as exc:
             print(f"{mode:<22} {'BLOCKED':<24} {'—':>7} {'—':>7} {'—':>8}  {exc}")
+
+    if len(rankings) >= 2:
+        corrs = compute_mode_spearman(rankings)
+        avail = list(rankings.keys())
+        print("\nSpearman Rank Correlation Across Modes:")
+        header = f"{'':<22}" + "".join(f"{m:>20}" for m in avail)
+        print(header)
+        for m1 in avail:
+            row_vals = "".join(f"{corrs[(m1, m2)]:>20.4f}" for m2 in avail)
+            print(f"{m1:<22}{row_vals}")
 
 
 if __name__ == "__main__":

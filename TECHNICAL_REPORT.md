@@ -320,8 +320,13 @@ COMPOSITE_WEIGHTS = np.array([
 
 ## 12. Post-Hackathon Engineering Audit & Known Limitations
 
-### 12.1 Pseudo-Label Honesty
-The pre-trained `models/model.pt` weights were trained in `src/train.py` on **heuristic pseudo-labels** (`0.60 * bm25_norm + 0.40 * behav_composite`), not real recruiter hire or shortlist outcomes. A dedicated feedback loop (collecting real recruiter judgments) is required to move `RankNet` beyond approximating the linear heuristic.
+### 12.1 Pseudo-Label Honesty & RankNet Sigmoid Saturation (Root Cause)
+The pre-trained `models/model.pt` weights were trained in `src/train.py` on **heuristic pseudo-labels** (`0.60 * bm25_norm + 0.40 * behav_composite`), not real recruiter hire or shortlist outcomes. On the 200-candidate sample (`data/sample_demo.jsonl`), `RankNet` outputs correlate **0.9938 (Spearman)** with `compute_composite` and **0.6825** with `bm25_norm`.
+
+More critically, **`models/model.pt` (used in the earlier hackathon submission `output/submission.csv`) currently produces the exact same top-15 ranking as `bm25_only` (we do not claim `RankNet` improves ranking over `bm25_only`):**
+- `RankNet` applied `nn.Sigmoid()` as its final layer while `pairwise_loss()` applied `torch.sigmoid(score_i - score_j)`. Because `score_i, score_j ∈ (0, 1)`, `score_i - score_j` was bounded in `[-1, 1]`, bounding `sigmoid(score_i - score_j)` in `[0.2689, 0.7311]` so the BCE loss could never converge below `0.3133`. During training, pre-sigmoid logits grew to `[-25.33, +16.13]` (`std = 12.57`), saturating `Sigmoid()` near `0.0` or `1.0` (`min=0.000000`, `max=1.000000`, `std=0.487910`).
+- Across all top-15 BM25 candidates, `RankNet` logits sat between `+10.015` and `+16.127`, saturating `Sigmoid()` between **`0.999955` and `1.000000`** (total spread `< 0.000045`). Consequently, `0.40 * ranknet_score` contributed at most `0.000018` variance compared to `0.60 * bm25_norm`, leaving the top-15 ordering identical to `bm25_only`.
+- **Fix (`models/ranknet_v2.pt`):** Removed the output `nn.Sigmoid()` so `RankNet` outputs raw unbounded logits, switched `pairwise_loss` to `binary_cross_entropy_with_logits(score_i - score_j, label)`, and min-max normalized `RankNet` scores across the candidate pool before blending. Even with this fix, `ranknet_v2.pt` trained on heuristic pseudo-labels is not expected to beat `heuristic_composite` until retrained on real human judgments.
 
 ### 12.2 Non-ML JD Limitation (`backend_senior`)
 When evaluating `data/job_description_backend.txt` against `data/sample_demo.jsonl` (200 candidates) using `get_config_for_jd("backend_senior")`, the top 5 ranked candidates under `heuristic_composite` were 4× `Software Engineer` and **`Data Analyst` (`CAND_0077488`) at #2**.

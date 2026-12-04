@@ -100,7 +100,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Train RankNet on heuristic pseudo-labels.")
     ap.add_argument("--candidates", required=True)
     ap.add_argument("--jd", required=True)
-    ap.add_argument("--out", default="models/model.pt")
+    ap.add_argument("--out", default="models/ranknet_v2.pt")
     ap.add_argument("--pairs", type=int, default=50_000)
     ap.add_argument("--threshold", type=float, default=0.08)
     ap.add_argument("--epochs", type=int, default=20)

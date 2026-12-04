@@ -22,6 +22,7 @@ from ranksense.config import get_config_for_jd
 from ranksense.data import load_candidates
 from ranksense.eval import (
     bootstrap_ndcg_ci,
+    compute_mode_spearman,
     evaluate_baselines,
     generate_blind_worksheet,
     load_eval_labels,
@@ -107,12 +108,21 @@ class TestBaselineEvaluationAndWorksheet(unittest.TestCase):
             candidates=cands,
             jd_text=jd_text,
             relevance_map=labels,
-            modes=("bm25_only", "heuristic_composite"),
+            modes=("random", "bm25_only", "heuristic_composite"),
             n_bootstrap=200,
         )
+        self.assertGreater(results["bm25_only"].ndcg_at_10, results["random"].ndcg_at_10)
         self.assertGreater(results["bm25_only"].ndcg_at_10, 0.5)
         self.assertGreater(results["heuristic_composite"].ndcg_at_10, 0.5)
         self.assertGreater(results["heuristic_composite"].precision_at_5, 0.5)
+
+        rankings = {
+            m: rank_with_mode(cands, jd_text, mode=m)
+            for m in ("random", "bm25_only", "heuristic_composite")
+        }
+        corrs = compute_mode_spearman(rankings)
+        self.assertAlmostEqual(corrs[("bm25_only", "bm25_only")], 1.0)
+        self.assertLess(abs(corrs[("random", "bm25_only")]), 0.5)
 
     def test_generate_blind_worksheet_creates_shuffled_unattributed_csv(self) -> None:
         root = Path(__file__).resolve().parents[1]
@@ -198,6 +208,126 @@ class TestBaselineEvaluationAndWorksheet(unittest.TestCase):
                 mode="ranknet",
                 model_path=root / "models" / "model.pt",
             )
+
+    @unittest.skipUnless(_TORCH_AVAILABLE, "torch unavailable in current environment")
+    def test_ranknet_pool_scores_non_degenerate_std(self) -> None:
+        """Fail if RankNet raw logits collapse to near-zero std across a pool."""
+        import numpy as np
+        import torch
+
+        from ranksense.features import compute_composite, extract_all_features
+        from ranksense.model import RankNet, pairwise_loss, predict_scores
+
+        root = Path(__file__).resolve().parents[1]
+        cands = load_candidates(root / "data" / "sample_demo.jsonl").candidates[:40]
+        _, normed = extract_all_features(cands)
+        comp = compute_composite(normed)
+
+        model = RankNet()
+        opt = torch.optim.Adam(model.parameters(), lr=1e-2)
+        hi = np.argsort(-comp)[:15]
+        lo = np.argsort(comp)[:15]
+        xi = torch.tensor(normed[hi], dtype=torch.float32)
+        xj = torch.tensor(normed[lo], dtype=torch.float32)
+        lbl = torch.ones(len(hi), dtype=torch.float32)
+        for _ in range(30):
+            opt.zero_grad()
+            loss = pairwise_loss(model(xi), model(xj), lbl)
+            loss.backward()
+            opt.step()
+
+        model.eval()
+        scores = predict_scores(model, normed)
+        self.assertGreater(float(np.std(scores)), 0.05)
+
+    @unittest.skipUnless(_TORCH_AVAILABLE, "torch unavailable in current environment")
+    def test_ranknet_differs_from_bm25_only_when_behavioral_signals_diverge(self) -> None:
+        """Fail if ranknet ordering is identical to bm25_only when behavioral signals diverge."""
+        import torch
+
+        from ranksense.config import RankingConfig
+        from ranksense.features import extract_all_features
+        from ranksense.model import RankNet, pairwise_loss
+
+        fixture = [
+            {
+                "candidate_id": "CAND_BM25_HIGH",
+                "profile": {
+                    "current_title": "Senior Machine Learning Engineer Ranking Retrieval",
+                    "years_of_experience": 20.0,
+                },
+                "career_history": [
+                    {
+                        "title": "Senior Machine Learning Engineer",
+                        "company": "TCS",
+                        "duration_months": 60,
+                        "description": "Internal maintenance.",
+                    }
+                ],
+                "redrob_signals": {
+                    "github_activity_score": 0,
+                    "recruiter_response_rate": 0.0,
+                    "last_active_date": "2024-01-01",
+                    "interview_completion_rate": 0.0,
+                    "notice_period_days": 180,
+                    "open_to_work_flag": False,
+                    "willing_to_relocate": False,
+                },
+            },
+            {
+                "candidate_id": "CAND_BEHAV_HIGH",
+                "profile": {
+                    "current_title": "Machine Learning Engineer",
+                    "years_of_experience": 7.0,
+                },
+                "career_history": [
+                    {
+                        "title": "Machine Learning Engineer",
+                        "company": "Product AI",
+                        "duration_months": 48,
+                        "description": (
+                            "Deployed production ranking pipeline serving million users."
+                        ),
+                    }
+                ],
+                "redrob_signals": {
+                    "github_activity_score": 95,
+                    "recruiter_response_rate": 0.95,
+                    "last_active_date": "2026-03-30",
+                    "interview_completion_rate": 0.95,
+                    "notice_period_days": 15,
+                    "open_to_work_flag": True,
+                    "willing_to_relocate": True,
+                },
+            },
+        ]
+        _, normed = extract_all_features(fixture)
+        model = RankNet()
+        opt = torch.optim.Adam(model.parameters(), lr=2e-2)
+        xi = torch.tensor(normed[1:2], dtype=torch.float32)
+        xj = torch.tensor(normed[0:1], dtype=torch.float32)
+        lbl = torch.ones(1, dtype=torch.float32)
+        for _ in range(40):
+            opt.zero_grad()
+            loss = pairwise_loss(model(xi), model(xj), lbl)
+            loss.backward()
+            opt.step()
+
+        with tempfile.NamedTemporaryFile(suffix=".pt", delete=False) as tmp:
+            model_path = Path(tmp.name)
+        try:
+            torch.save(model.state_dict(), model_path)
+            jd = "Senior Machine Learning Engineer Ranking Retrieval"
+            cfg = RankingConfig(bm25_weight=0.50, top_k=2, top_n=2)
+            bm25_order = rank_with_mode(fixture, jd, mode="bm25_only", config=cfg)
+            rn_order = rank_with_mode(
+                fixture, jd, mode="ranknet", model_path=model_path, config=cfg
+            )
+            self.assertEqual(bm25_order[0], "CAND_BM25_HIGH")
+            self.assertEqual(rn_order[0], "CAND_BEHAV_HIGH")
+            self.assertNotEqual(rn_order, bm25_order)
+        finally:
+            model_path.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

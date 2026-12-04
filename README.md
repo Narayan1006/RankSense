@@ -156,10 +156,13 @@ Dataset has **~30 synthetic description templates** randomly assigned — descri
 See [TECHNICAL_REPORT.md](TECHNICAL_REPORT.md) for full analysis.
 
 > [!IMPORTANT]
-> **Evaluation Note:** Offline metrics computed on small judgment sets (such as `data/eval_labels_draft.jsonl`, which contains 24 AI-assisted draft labels) are **directional only**.
-> - **Primary metric:** `full_corpus (unlabeled=0)` is the primary evaluation scope. `labeled_only` is reported as a secondary diagnostic only because filtering out unlabeled items **inflates** NDCG@10 and Precision@5.
-> - **Uncertainty:** On the current 24 draft labels, `bm25_only` (`NDCG@10 = 0.8594`, 95% CI `[0.605, 0.937]`) and `heuristic_composite` (`NDCG@10 = 0.8737`, 95% CI `[0.679, 0.962]`) have **overlapping 95% bootstrap confidence intervals**, so **no statistically significant difference** is shown yet.
-> - Use `src/generate_worksheet.py` to build a blind labeling worksheet for human-verified evaluation once all three modes (including `RankNet`) are available.
+> **Evaluation & RankNet Honesty Note:**
+> - Offline metrics computed on small judgment sets (such as `data/eval_labels_draft.jsonl`, which contains 24 AI-assisted draft labels) are **directional only**. `full_corpus (unlabeled=0)` is the primary scope; `labeled_only` is secondary and **inflated**.
+> - On the 24 draft labels, `bm25_only` (`NDCG@10 = 0.8594`, 95% CI `[0.605, 0.937]`) and `heuristic_composite` (`NDCG@10 = 0.8737`, 95% CI `[0.679, 0.962]`) have **overlapping 95% bootstrap CIs** (no statistically significant difference shown).
+> - **Current `RankNet` status & root-cause fix:**
+  - The original `models/model.pt` (used in the earlier hackathon submission `output/submission.csv`) had an output `nn.Sigmoid()` combined with `pairwise_loss(sigmoid(score_i - score_j))`. Because `score_i - score_j` was bounded in `[-1, 1]`, `sigmoid(score_i - score_j)` was bounded in `[0.2689, 0.7311]` (loss floor `0.3133`), pushing pre-sigmoid logits to `[-25.3, +16.1]` and saturating all top-15 candidates at `0.999955..1.000000` (zero lift over `bm25_only`).
+  - **Fix applied:** `RankNet` now outputs raw unbounded logits (no output `Sigmoid`), `pairwise_loss` uses `binary_cross_entropy_with_logits`, and `RankNet` scores are min-max normalized across the candidate pool before blending.
+  - **Training `ranknet_v2.pt` (Colab / CI):** Run `python scripts/colab_train.py --candidates data/sample_demo.jsonl` (or pass your full 100k dataset path) to save `models/ranknet_v2.pt` without overwriting `models/model.pt`. Because `ranknet_v2.pt` is still trained on heuristic pseudo-labels, we **do not claim `RankNet` beats `heuristic_composite`** until trained on real human labels.
 
 ---
 
