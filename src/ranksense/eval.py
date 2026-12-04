@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
-
 from scipy.stats import spearmanr
 
 from ranksense.bm25 import BM25Retriever, build_candidate_text
