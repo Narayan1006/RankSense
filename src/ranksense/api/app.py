@@ -1,29 +1,48 @@
-"""FastAPI application factory with auth, validation, rate limiting, and structured logging."""
+"""FastAPI application factory with cached pool indexing, background jobs, and feedback."""
 from __future__ import annotations
 
+import csv
+import io
+import json
 import logging
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile, status
+from fastapi import (
+    BackgroundTasks,
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    status,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
-from sqlalchemy import select, text
+from fastapi.responses import JSONResponse, StreamingResponse
+from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
 
 from ranksense.api.logging_config import configure_logging
 from ranksense.api.rate_limit import SlidingWindowRateLimiter, rate_limit_dependency
 from ranksense.api.schemas import (
+    FeedbackOut,
+    FeedbackUpsertRequest,
     HealthOut,
     JDCreate,
     JDOut,
+    JobAcceptedOut,
+    JobStatusOut,
     LoginRequest,
+    PaginatedJobResultsOut,
     PoolOut,
     RankedCandidateOut,
-    RankSyncRequest,
-    RankSyncResponse,
+    RankJobCreate,
     RefreshRequest,
     RegisterRequest,
     TokenPair,
@@ -41,26 +60,171 @@ from ranksense.api.security import (
     verify_password,
 )
 from ranksense.api.settings import Settings
+from ranksense.cache import (
+    CACHE_VERSION,
+    build_pool_index,
+    compute_sha256_bytes,
+    load_pool_index,
+    save_pool_index,
+)
 from ranksense.config import RankingConfig
 from ranksense.data import load_candidates
-from ranksense.db.models import Base, CandidatePool, JobDescription, User
+from ranksense.db.models import (
+    Base,
+    CandidateFeedback,
+    CandidatePool,
+    JobDescription,
+    RankingJob,
+    RankingResult,
+    User,
+)
 from ranksense.db.session import create_db_engine, create_session_factory
 from ranksense.pipeline import rank_candidates
 
 logger = logging.getLogger("ranksense.api")
 
 
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _assert_owner_or_admin(owner_id: int | None, current_user: User, resource_name: str) -> None:
+    if current_user.role == "admin":
+        return
+    if owner_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"You do not have access to this {resource_name}",
+        )
+
+
+def _mark_interrupted_jobs(session_factory) -> None:
+    """On startup, mark any jobs left queued/running as failed (interrupted)."""
+    with session_factory() as db:
+        db.execute(
+            update(RankingJob)
+            .where(RankingJob.status.in_(["queued", "running"]))
+            .values(
+                status="failed",
+                error_message="Job interrupted by server restart.",
+                finished_at=_utcnow(),
+            )
+        )
+        db.commit()
+
+
+def execute_ranking_job(job_id: int, session_factory, settings: Settings) -> None:
+    """Background task executing a RankingJob using the pool's cached index."""
+    with session_factory() as db:
+        job = db.get(RankingJob, job_id)
+        if job is None:
+            return
+        job.status = "running"
+        job.progress = 10
+        job.started_at = _utcnow()
+        db.commit()
+
+        try:
+            jd = db.get(JobDescription, job.jd_id)
+            pool = db.get(CandidatePool, job.pool_id)
+            if jd is None or pool is None:
+                raise ValueError("Referenced job description or candidate pool no longer exists.")
+
+            pool_path = Path(pool.source_filename)
+            if not pool_path.exists():
+                raise FileNotFoundError("Candidate pool file is missing.")
+
+            loaded = load_candidates(pool_path)
+            candidates = loaded.candidates
+            job.progress = 30
+            db.commit()
+
+            # Load or build cached BM25 + raw behavioral feature index
+            cached = None
+            if pool.index_cache_path:
+                cached = load_pool_index(pool.index_cache_path, expected_hash=pool.content_hash)
+
+            if cached is None:
+                raw_bytes = pool_path.read_bytes()
+                content_hash = pool.content_hash or compute_sha256_bytes(raw_bytes)
+                cached = build_pool_index(candidates, content_hash=content_hash)
+                cache_dir = Path(settings.upload_dir) / "cache"
+                cache_path = save_pool_index(cached, cache_dir / f"pool_{pool.id}.npz")
+                pool.content_hash = content_hash
+                pool.index_version = CACHE_VERSION
+                pool.index_cache_path = str(cache_path)
+                db.commit()
+
+            job.progress = 55
+            db.commit()
+
+            jd_cfg = jd.config_json or {}
+            ranking_cfg = RankingConfig(
+                bm25_weight=job.bm25_weight,
+                top_n=job.top_n,
+                yoe_min=float(jd_cfg.get("yoe_min", 4.0)),
+                yoe_max=float(jd_cfg.get("yoe_max", 9.0)),
+                yoe_peak=float(jd_cfg.get("yoe_peak", 7.0)),
+            )
+            model_arg = settings.model_path if job.mode == "ranknet" else None
+            result = rank_candidates(
+                candidates=candidates,
+                jd_text=jd.jd_text,
+                model_path=model_arg,
+                config=ranking_cfg,
+                rescale=True,
+                cached_index=cached,
+            )
+
+            job.progress = 85
+            db.commit()
+
+            for item in result.ranked:
+                db.add(
+                    RankingResult(
+                        job_id=job.id,
+                        candidate_id=item.candidate_id,
+                        rank=item.rank,
+                        score=item.score,
+                        bm25_score=item.bm25_score,
+                        ranknet_score=item.ranknet_score,
+                        reasoning=item.reasoning,
+                        feature_breakdown_json=item.feature_breakdown or {},
+                        candidate_snapshot_json=item.candidate,
+                    )
+                )
+
+            job.bm25_seconds = round(result.bm25_seconds, 4)
+            job.stage2_seconds = round(result.stage2_seconds, 4)
+            job.status = "succeeded"
+            job.progress = 100
+            job.finished_at = _utcnow()
+            db.commit()
+        except Exception as exc:
+            logger.exception("Ranking job %s failed: %s", job_id, exc)
+            db.rollback()
+            failed_job = db.get(RankingJob, job_id)
+            if failed_job is not None:
+                failed_job.status = "failed"
+                failed_job.error_message = "Ranking job failed due to an internal processing error."
+                failed_job.finished_at = _utcnow()
+                db.commit()
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or Settings()
     configure_logging(cfg.log_level)
 
-    app = FastAPI(title=cfg.app_name, version="0.2.0")
+    app = FastAPI(title=cfg.app_name, version="0.3.0")
     engine = create_db_engine(cfg.database_url)
     Base.metadata.create_all(engine)
 
+    session_factory = create_session_factory(engine)
+    _mark_interrupted_jobs(session_factory)
+
     app.state.settings = cfg
     app.state.engine = engine
-    app.state.session_factory = create_session_factory(engine)
+    app.state.session_factory = session_factory
     app.state.rate_limiter = SlidingWindowRateLimiter()
 
     app.add_middleware(
@@ -125,7 +289,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
 
     # ------------------------------------------------------------------
-    # Auth (Argon2 + JWT access/refresh + rate limiting)
+    # Auth
     # ------------------------------------------------------------------
     login_limit = rate_limit_dependency(
         "login",
@@ -258,14 +422,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         db.commit()
 
     # ------------------------------------------------------------------
-    # Candidate Pools
+    # Candidate Pools (Ownership + Cached Index)
     # ------------------------------------------------------------------
     @app.get("/pools", response_model=list[PoolOut], tags=["pools"])
     def list_pools(
         db: Session = Depends(get_db_session),
-        _user: User = Depends(get_current_user),
+        current_user: User = Depends(get_current_user),
     ) -> list[CandidatePool]:
-        return list(db.scalars(select(CandidatePool).order_by(CandidatePool.id.desc())).all())
+        stmt = select(CandidatePool).order_by(CandidatePool.id.desc())
+        if current_user.role != "admin":
+            stmt = stmt.where(CandidatePool.created_by_id == current_user.id)
+        return list(db.scalars(stmt).all())
 
     @app.post(
         "/pools/upload",
@@ -304,17 +471,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=400, detail="Uploaded file contains no candidate records"
             )
 
-        # Validate every record strictly without leaking internal paths or tracebacks
-        import json as _json
-
-        validated_count = 0
+        validated_candidates: list[dict] = []
         for line_no, raw_line in enumerate(text_data.splitlines(), start=1):
             stripped = raw_line.strip()
             if not stripped:
                 continue
             try:
-                record = _json.loads(stripped)
-            except _json.JSONDecodeError as exc:
+                record = json.loads(stripped)
+            except json.JSONDecodeError as exc:
                 raise HTTPException(
                     status_code=400,
                     detail=f"Invalid JSON at line {line_no}",
@@ -336,7 +500,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     status_code=400,
                     detail=f"Invalid record at line {line_no}: 'profile' must be an object",
                 )
-            validated_count += 1
+            validated_candidates.append(record)
 
         upload_root = Path(app_cfg.upload_dir)
         upload_root.mkdir(parents=True, exist_ok=True)
@@ -344,67 +508,125 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         dest_path = upload_root / safe_name
         dest_path.write_text(text_data, encoding="utf-8")
 
+        content_hash = compute_sha256_bytes(raw)
         pool = CandidatePool(
             name=name,
             source_filename=str(dest_path),
-            candidate_count=validated_count,
+            candidate_count=len(validated_candidates),
+            content_hash=content_hash,
+            index_version=CACHE_VERSION,
             created_by_id=current_user.id,
         )
         db.add(pool)
+        db.flush()
+
+        cached = build_pool_index(validated_candidates, content_hash=content_hash)
+        cache_path = save_pool_index(cached, upload_root / "cache" / f"pool_{pool.id}.npz")
+        pool.index_cache_path = str(cache_path)
         db.commit()
         db.refresh(pool)
         return pool
 
     # ------------------------------------------------------------------
-    # Synchronous Ranking (Milestone 4; async jobs added in Milestone 5)
+    # Background Ranking Jobs
     # ------------------------------------------------------------------
-    @app.post("/rank", response_model=RankSyncResponse, tags=["ranking"])
-    def run_rank_sync(
-        payload: RankSyncRequest,
+    @app.post(
+        "/rank",
+        response_model=JobAcceptedOut,
+        status_code=status.HTTP_202_ACCEPTED,
+        tags=["ranking"],
+    )
+    def enqueue_rank_job(
+        payload: RankJobCreate,
+        background_tasks: BackgroundTasks,
         db: Session = Depends(get_db_session),
-        _user: User = Depends(get_current_user),
+        current_user: User = Depends(get_current_user),
         app_cfg: Settings = Depends(get_settings),
-    ) -> RankSyncResponse:
+    ) -> JobAcceptedOut:
         jd = db.get(JobDescription, payload.jd_id)
         if jd is None:
             raise HTTPException(status_code=404, detail="Job description not found")
         pool = db.get(CandidatePool, payload.pool_id)
         if pool is None:
             raise HTTPException(status_code=404, detail="Candidate pool not found")
+        _assert_owner_or_admin(pool.created_by_id, current_user, "candidate pool")
 
-        pool_path = Path(pool.source_filename)
-        if not pool_path.exists():
-            raise HTTPException(status_code=404, detail="Candidate pool file missing on disk")
-
-        loaded = load_candidates(pool_path)
         jd_cfg = jd.config_json or {}
         bm25_w = (
             payload.bm25_weight
             if payload.bm25_weight is not None
             else float(jd_cfg.get("bm25_weight", 0.60))
         )
-        ranking_cfg = RankingConfig(
-            bm25_weight=bm25_w,
-            top_n=payload.top_n,
-            yoe_min=float(jd_cfg.get("yoe_min", 4.0)),
-            yoe_max=float(jd_cfg.get("yoe_max", 9.0)),
-            yoe_peak=float(jd_cfg.get("yoe_peak", 7.0)),
-        )
-        result = rank_candidates(
-            candidates=loaded.candidates,
-            jd_text=jd.jd_text,
-            model_path=app_cfg.model_path,
-            config=ranking_cfg,
-            rescale=True,
-        )
-        return RankSyncResponse(
+        job = RankingJob(
             jd_id=jd.id,
             pool_id=pool.id,
-            total_candidates=result.total_candidates,
-            bm25_seconds=round(result.bm25_seconds, 4),
-            stage2_seconds=round(result.stage2_seconds, 4),
-            total_seconds=round(result.total_seconds, 4),
-            used_fallback_composite=result.used_fallback_composite,
+            created_by_id=current_user.id,
+            mode=payload.mode,
+            bm25_weight=bm25_w,
+            top_n=payload.top_n,
+            status="queued",
+            progress=0,
+        )
+        db.add(job)
+        db.commit()
+        db.refresh(job)
+
+        background_tasks.add_task(
+            execute_ranking_job,
+            job.id,
+            app.state.session_factory,
+            app_cfg,
+        )
+        return JobAcceptedOut(job_id=job.id, status=job.status)
+
+    @app.get("/jobs", response_model=list[JobStatusOut], tags=["jobs"])
+    def list_jobs(
+        db: Session = Depends(get_db_session),
+        current_user: User = Depends(get_current_user),
+    ) -> list[RankingJob]:
+        stmt = select(RankingJob).order_by(RankingJob.id.desc())
+        if current_user.role != "admin":
+            stmt = stmt.where(RankingJob.created_by_id == current_user.id)
+        return list(db.scalars(stmt).all())
+
+    @app.get("/jobs/{job_id}", response_model=JobStatusOut, tags=["jobs"])
+    def get_job_status(
+        job_id: int,
+        db: Session = Depends(get_db_session),
+        current_user: User = Depends(get_current_user),
+    ) -> RankingJob:
+        job = db.get(RankingJob, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Ranking job not found")
+        _assert_owner_or_admin(job.created_by_id, current_user, "ranking job")
+        return job
+
+    @app.get("/jobs/{job_id}/results", response_model=PaginatedJobResultsOut, tags=["jobs"])
+    def get_job_results(
+        job_id: int,
+        offset: int = Query(default=0, ge=0),
+        limit: int = Query(default=20, ge=1, le=100),
+        db: Session = Depends(get_db_session),
+        current_user: User = Depends(get_current_user),
+    ) -> PaginatedJobResultsOut:
+        job = db.get(RankingJob, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Ranking job not found")
+        _assert_owner_or_admin(job.created_by_id, current_user, "ranking job")
+
+        all_rows = list(
+            db.scalars(
+                select(RankingResult)
+                .where(RankingResult.job_id == job_id)
+                .order_by(RankingResult.rank.asc())
+            ).all()
+        )
+        page = all_rows[offset : offset + limit]
+        return PaginatedJobResultsOut(
+            job_id=job_id,
+            total=len(all_rows),
+            offset=offset,
+            limit=limit,
             results=[
                 RankedCandidateOut(
                     candidate_id=r.candidate_id,
@@ -413,9 +635,141 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     bm25_score=r.bm25_score,
                     ranknet_score=r.ranknet_score,
                     reasoning=r.reasoning,
+                    feature_breakdown=r.feature_breakdown_json or {},
                 )
-                for r in result.ranked
+                for r in page
             ],
         )
+
+    @app.get("/jobs/{job_id}/results.csv", tags=["jobs"])
+    def export_job_results_csv(
+        job_id: int,
+        db: Session = Depends(get_db_session),
+        current_user: User = Depends(get_current_user),
+    ) -> StreamingResponse:
+        job = db.get(RankingJob, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Ranking job not found")
+        _assert_owner_or_admin(job.created_by_id, current_user, "ranking job")
+
+        rows = list(
+            db.scalars(
+                select(RankingResult)
+                .where(RankingResult.job_id == job_id)
+                .order_by(RankingResult.rank.asc())
+            ).all()
+        )
+        fb_rows = list(
+            db.scalars(
+                select(CandidateFeedback).where(
+                    CandidateFeedback.job_id == job_id,
+                    CandidateFeedback.user_id == current_user.id,
+                )
+            ).all()
+        )
+        fb_map = {fb.candidate_id: fb.label for fb in fb_rows}
+
+        buf = io.StringIO()
+        writer = csv.DictWriter(
+            buf,
+            fieldnames=[
+                "rank",
+                "candidate_id",
+                "score",
+                "bm25_score",
+                "ranknet_score",
+                "feedback_label",
+                "reasoning",
+            ],
+        )
+        writer.writeheader()
+        for r in rows:
+            writer.writerow({
+                "rank": r.rank,
+                "candidate_id": r.candidate_id,
+                "score": r.score,
+                "bm25_score": r.bm25_score,
+                "ranknet_score": r.ranknet_score,
+                "feedback_label": fb_map.get(r.candidate_id, ""),
+                "reasoning": r.reasoning,
+            })
+
+        buf.seek(0)
+        return StreamingResponse(
+            iter([buf.getvalue()]),
+            media_type="text/csv",
+            headers={"Content-Disposition": f'attachment; filename="job_{job_id}_results.csv"'},
+        )
+
+    # ------------------------------------------------------------------
+    # Recruiter Feedback (Upsert + Query)
+    # ------------------------------------------------------------------
+    @app.post("/jobs/{job_id}/feedback", response_model=FeedbackOut, tags=["feedback"])
+    def upsert_job_feedback(
+        job_id: int,
+        payload: FeedbackUpsertRequest,
+        db: Session = Depends(get_db_session),
+        current_user: User = Depends(get_current_user),
+    ) -> CandidateFeedback:
+        job = db.get(RankingJob, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Ranking job not found")
+        _assert_owner_or_admin(job.created_by_id, current_user, "ranking job")
+
+        belongs = db.scalar(
+            select(RankingResult).where(
+                RankingResult.job_id == job_id,
+                RankingResult.candidate_id == payload.candidate_id,
+            )
+        )
+        if belongs is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Candidate does not belong to this ranking job",
+            )
+
+        existing = db.scalar(
+            select(CandidateFeedback).where(
+                CandidateFeedback.job_id == job_id,
+                CandidateFeedback.user_id == current_user.id,
+                CandidateFeedback.candidate_id == payload.candidate_id,
+            )
+        )
+        if existing is not None:
+            existing.label = payload.label
+            existing.notes = payload.notes
+            existing.updated_at = _utcnow()
+            db.commit()
+            db.refresh(existing)
+            return existing
+
+        fb = CandidateFeedback(
+            job_id=job_id,
+            jd_id=job.jd_id,
+            candidate_id=payload.candidate_id,
+            user_id=current_user.id,
+            label=payload.label,
+            notes=payload.notes,
+        )
+        db.add(fb)
+        db.commit()
+        db.refresh(fb)
+        return fb
+
+    @app.get("/jobs/{job_id}/feedback", response_model=list[FeedbackOut], tags=["feedback"])
+    def get_job_feedback(
+        job_id: int,
+        db: Session = Depends(get_db_session),
+        current_user: User = Depends(get_current_user),
+    ) -> list[CandidateFeedback]:
+        job = db.get(RankingJob, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Ranking job not found")
+        _assert_owner_or_admin(job.created_by_id, current_user, "ranking job")
+
+        stmt = select(CandidateFeedback).where(CandidateFeedback.job_id == job_id)
+        if current_user.role != "admin":
+            stmt = stmt.where(CandidateFeedback.user_id == current_user.id)
+        return list(db.scalars(stmt.order_by(CandidateFeedback.id.asc())).all())
 
     return app

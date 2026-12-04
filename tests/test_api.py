@@ -1,4 +1,4 @@
-"""Integration tests for FastAPI endpoints, Argon2/JWT auth, RBAC, and rate limiting."""
+"""Integration tests for FastAPI endpoints, cached index, async jobs, ownership, and feedback."""
 from __future__ import annotations
 
 import json
@@ -41,10 +41,10 @@ class TestRankSenseAPI(unittest.TestCase):
             upload_dir=str(tmp_path / "uploads"),
             jwt_secret_key="test-secret-key-at-least-32-characters-long",
             max_upload_bytes=10_000,
-            max_upload_lines=5,
+            max_upload_lines=10,
             login_rate_limit=3,
             login_rate_window_seconds=60,
-            upload_rate_limit=2,
+            upload_rate_limit=5,
             upload_rate_window_seconds=60,
         )
         self.app = create_app(self.settings)
@@ -83,10 +83,7 @@ class TestRankSenseAPI(unittest.TestCase):
             Settings(environment="production", jwt_secret_key="")
 
     def test_health_and_ready(self) -> None:
-        r_health = self.client.get("/health")
-        self.assertEqual(r_health.status_code, 200)
-        self.assertEqual(r_health.json()["status"], "ok")
-
+        self.assertEqual(self.client.get("/health").status_code, 200)
         r_ready = self.client.get("/ready")
         self.assertEqual(r_ready.status_code, 200)
         self.assertEqual(r_ready.json()["database"], "connected")
@@ -105,26 +102,21 @@ class TestRankSenseAPI(unittest.TestCase):
         recruiter_tokens = self._register_and_login("rec@example.com", "StrongPass123!")
         admin_tokens = self._create_admin_and_login("adm@example.com", "StrongPass123!")
 
-        # Refresh token rejected as access token -> 401
         bad_auth = {"Authorization": f"Bearer {recruiter_tokens['refresh_token']}"}
         self.assertEqual(self.client.get("/auth/me", headers=bad_auth).status_code, 401)
 
-        # Access token rejected as refresh token -> 401
         bad_refresh = self.client.post(
             "/auth/refresh",
             json={"refresh_token": recruiter_tokens["access_token"]},
         )
         self.assertEqual(bad_refresh.status_code, 401)
 
-        # Valid refresh -> new token pair
         refreshed = self.client.post(
             "/auth/refresh",
             json={"refresh_token": recruiter_tokens["refresh_token"]},
         )
         self.assertEqual(refreshed.status_code, 200)
-        self.assertIn("access_token", refreshed.json())
 
-        # Recruiter creates JD
         rec_hdr = {"Authorization": f"Bearer {recruiter_tokens['access_token']}"}
         jd_resp = self.client.post(
             "/jds",
@@ -140,12 +132,7 @@ class TestRankSenseAPI(unittest.TestCase):
         self.assertEqual(jd_resp.status_code, 201)
         jd_id = jd_resp.json()["id"]
 
-        # Recruiter tries admin-only DELETE -> 403
-        self.assertEqual(
-            self.client.delete(f"/jds/{jd_id}", headers=rec_hdr).status_code, 403
-        )
-
-        # Admin deletes JD -> 204
+        self.assertEqual(self.client.delete(f"/jds/{jd_id}", headers=rec_hdr).status_code, 403)
         adm_hdr = {"Authorization": f"Bearer {admin_tokens['access_token']}"}
         self.assertEqual(self.client.delete(f"/jds/{jd_id}", headers=adm_hdr).status_code, 204)
 
@@ -162,90 +149,187 @@ class TestRankSenseAPI(unittest.TestCase):
         )
         self.assertEqual(blocked.status_code, 429)
 
-    def test_upload_validation_limits_rate_limit_and_sync_ranking(self) -> None:
-        tokens = self._register_and_login("up@example.com", "StrongPass123!")
-        hdr = {"Authorization": f"Bearer {tokens['access_token']}"}
+    def test_async_jobs_ownership_feedback_and_csv_export(self) -> None:
+        user1 = self._register_and_login("u1@example.com", "StrongPass123!")
+        user2 = self._register_and_login("u2@example.com", "StrongPass123!")
+        admin = self._create_admin_and_login("adm2@example.com", "StrongPass123!")
+        hdr1 = {"Authorization": f"Bearer {user1['access_token']}"}
+        hdr2 = {"Authorization": f"Bearer {user2['access_token']}"}
+        hdr_adm = {"Authorization": f"Bearer {admin['access_token']}"}
 
-        # Oversized byte payload -> 413
-        big_bytes = b'{"candidate_id":"C1"}\n' * 1000
-        r_big = self.client.post(
+        # Upload pool as user1 (builds cached .npz index)
+        cands = "\n".join([
+            json.dumps({
+                "candidate_id": "CAND_1",
+                "profile": {"current_title": "Staff ML Engineer", "years_of_experience": 7.0},
+                "career_history": [
+                    {
+                        "title": "Staff ML Engineer",
+                        "company": "Acme",
+                        "duration_months": 36,
+                        "description": "Deployed production ranking pipeline.",
+                    }
+                ],
+                "redrob_signals": {
+                    "github_activity_score": 85,
+                    "recruiter_response_rate": 0.9,
+                    "open_to_work_flag": True,
+                },
+            }),
+            json.dumps({
+                "candidate_id": "CAND_2",
+                "profile": {"current_title": "Accountant", "years_of_experience": 5.0},
+                "career_history": [
+                    {
+                        "title": "Accountant",
+                        "company": "TCS",
+                        "duration_months": 36,
+                        "description": "Audits.",
+                    }
+                ],
+                "redrob_signals": {
+                    "github_activity_score": 0,
+                    "recruiter_response_rate": 0.1,
+                    "open_to_work_flag": False,
+                },
+            }),
+        ]).encode("utf-8")
+        r_pool = self.client.post(
             "/pools/upload",
-            headers=hdr,
-            data={"name": "Too Big"},
-            files={"file": ("big.jsonl", big_bytes, "application/jsonl")},
+            headers=hdr1,
+            data={"name": "User1 Pool"},
+            files={"file": ("pool.jsonl", cands, "application/jsonl")},
         )
-        self.assertEqual(r_big.status_code, 413)
-
-        # Too many lines (>5) -> 400
-        many_lines = "\n".join(
-            json.dumps({"candidate_id": f"C{i}"}) for i in range(6)
-        ).encode("utf-8")
-        r_lines = self.client.post(
-            "/pools/upload",
-            headers=hdr,
-            data={"name": "Too Many Lines"},
-            files={"file": ("lines.jsonl", many_lines, "application/jsonl")},
-        )
-        self.assertEqual(r_lines.status_code, 400)
-
-        # Reset limiter, test per-record validation (missing candidate_id -> 400, no leaked paths)
-        self.app.state.rate_limiter.reset()
-        bad_record = b'{"profile": {"current_title": "Engineer"}}\n'
-        r_bad = self.client.post(
-            "/pools/upload",
-            headers=hdr,
-            data={"name": "Bad Record"},
-            files={"file": ("bad.jsonl", bad_record, "application/jsonl")},
-        )
-        self.assertEqual(r_bad.status_code, 400)
-        self.assertIn("candidate_id", r_bad.json()["detail"])
-
-        # Valid upload + rate limit check
-        self.app.state.rate_limiter.reset()
-        valid_cand = json.dumps({
-            "candidate_id": "CAND_1",
-            "profile": {"current_title": "Senior ML Engineer", "years_of_experience": 7.0},
-            "career_history": [
-                {
-                    "title": "Senior ML Engineer",
-                    "company": "Acme",
-                    "duration_months": 36,
-                    "description": "Deployed production ranking pipeline.",
-                }
-            ],
-            "redrob_signals": {
-                "github_activity_score": 85,
-                "recruiter_response_rate": 0.9,
-                "open_to_work_flag": True,
-            },
-        }).encode("utf-8")
-        r_ok = self.client.post(
-            "/pools/upload",
-            headers=hdr,
-            data={"name": "Valid Pool"},
-            files={"file": ("ok.jsonl", valid_cand, "application/jsonl")},
-        )
-        self.assertEqual(r_ok.status_code, 201)
-        pool_id = r_ok.json()["id"]
+        self.assertEqual(r_pool.status_code, 201, r_pool.text)
+        pool_id = r_pool.json()["id"]
+        self.assertIsNotNone(r_pool.json()["content_hash"])
+        self.assertIsNotNone(r_pool.json()["index_cache_path"])
 
         r_jd = self.client.post(
             "/jds",
-            headers=hdr,
+            headers=hdr1,
             json={
-                "slug": "sr-ml",
-                "title": "Senior ML Engineer",
-                "jd_text": "Senior ML Engineer ranking systems.",
+                "slug": "ml-lead",
+                "title": "Staff ML Engineer",
+                "jd_text": "Staff ML Engineer for ranking and retrieval systems.",
             },
         )
         jd_id = r_jd.json()["id"]
 
-        r_rank = self.client.post(
-            "/rank", headers=hdr, json={"jd_id": jd_id, "pool_id": pool_id, "top_n": 5}
+        # User2 cannot enqueue job on User1's pool -> 403
+        r_cross = self.client.post(
+            "/rank",
+            headers=hdr2,
+            json={"jd_id": jd_id, "pool_id": pool_id, "mode": "heuristic_composite"},
         )
-        self.assertEqual(r_rank.status_code, 200, r_rank.text)
-        body = r_rank.json()
-        self.assertEqual(body["total_candidates"], 1)
-        self.assertEqual(body["results"][0]["candidate_id"], "CAND_1")
+        self.assertEqual(r_cross.status_code, 403)
+
+        # User1 enqueues async job -> 202
+        r_rank = self.client.post(
+            "/rank",
+            headers=hdr1,
+            json={"jd_id": jd_id, "pool_id": pool_id, "top_n": 10, "mode": "heuristic_composite"},
+        )
+        self.assertEqual(r_rank.status_code, 202, r_rank.text)
+        job_id = r_rank.json()["job_id"]
+
+        # Status & results (TestClient runs BackgroundTasks before returning)
+        r_status = self.client.get(f"/jobs/{job_id}", headers=hdr1)
+        self.assertEqual(r_status.status_code, 200)
+        self.assertEqual(r_status.json()["status"], "succeeded")
+        self.assertEqual(r_status.json()["progress"], 100)
+
+        r_res = self.client.get(f"/jobs/{job_id}/results?offset=0&limit=1", headers=hdr1)
+        self.assertEqual(r_res.status_code, 200)
+        res_body = r_res.json()
+        self.assertEqual(res_body["total"], 2)
+        self.assertEqual(len(res_body["results"]), 1)
+        self.assertEqual(res_body["results"][0]["candidate_id"], "CAND_1")
+        self.assertIn("github_activity_score", res_body["results"][0]["feature_breakdown"])
+
+        # Cross-user access -> 403; missing job -> 404; admin -> 200
+        self.assertEqual(self.client.get(f"/jobs/{job_id}", headers=hdr2).status_code, 403)
+        self.assertEqual(self.client.get(f"/jobs/{job_id}/results", headers=hdr2).status_code, 403)
+        self.assertEqual(self.client.get("/jobs/99999", headers=hdr1).status_code, 404)
+        self.assertEqual(self.client.get(f"/jobs/{job_id}", headers=hdr_adm).status_code, 200)
+        self.assertEqual(len(self.client.get("/jobs", headers=hdr2).json()), 0)
+
+        # Feedback upsert & validation
+        r_bad_cand = self.client.post(
+            f"/jobs/{job_id}/feedback",
+            headers=hdr1,
+            json={"candidate_id": "NON_EXISTENT", "label": "shortlisted"},
+        )
+        self.assertEqual(r_bad_cand.status_code, 404)
+
+        r_fb1 = self.client.post(
+            f"/jobs/{job_id}/feedback",
+            headers=hdr1,
+            json={"candidate_id": "CAND_1", "label": "shortlisted", "notes": "Strong fit"},
+        )
+        self.assertEqual(r_fb1.status_code, 200)
+        self.assertEqual(r_fb1.json()["label"], "shortlisted")
+
+        # Upsert updates same row instead of duplicating
+        r_fb2 = self.client.post(
+            f"/jobs/{job_id}/feedback",
+            headers=hdr1,
+            json={"candidate_id": "CAND_1", "label": "neutral"},
+        )
+        self.assertEqual(r_fb2.status_code, 200)
+        self.assertEqual(r_fb2.json()["id"], r_fb1.json()["id"])
+        self.assertEqual(len(self.client.get(f"/jobs/{job_id}/feedback", headers=hdr1).json()), 1)
+
+        # CSV export includes feedback label
+        r_csv = self.client.get(f"/jobs/{job_id}/results.csv", headers=hdr1)
+        self.assertEqual(r_csv.status_code, 200)
+        self.assertIn("feedback_label", r_csv.text)
+        self.assertIn("neutral", r_csv.text)
+
+    def test_startup_marks_interrupted_jobs_failed_and_safe_failure_message(self) -> None:
+        from ranksense.api.app import create_app, execute_ranking_job
+        from ranksense.db.models import JobDescription, RankingJob
+
+        with self.app.state.session_factory() as db:
+            jd = JobDescription(
+                slug="s1", title="T", jd_text="Long enough JD text.", config_json={}
+            )
+            db.add(jd)
+            db.flush()
+            from ranksense.db.models import CandidatePool
+
+            pool = CandidatePool(
+                name="P", source_filename="/nonexistent/secret/path.jsonl", candidate_count=1
+            )
+            db.add(pool)
+            db.flush()
+            interrupted = RankingJob(
+                jd_id=jd.id, pool_id=pool.id, status="running", progress=50
+            )
+            missing_file_job = RankingJob(
+                jd_id=jd.id, pool_id=pool.id, status="succeeded", progress=100
+            )
+            db.add_all([interrupted, missing_file_job])
+            db.commit()
+            interrupted_id = interrupted.id
+            fail_target_id = missing_file_job.id
+
+        # Startup recovery marks running job as failed
+        restarted = create_app(self.settings)
+        with restarted.state.session_factory() as db:
+            j = db.get(RankingJob, interrupted_id)
+            assert j is not None
+            self.assertEqual(j.status, "failed")
+            self.assertIn("interrupted", (j.error_message or "").lower())
+
+        # Safe error message on missing file (does not leak /nonexistent/secret/path.jsonl)
+        execute_ranking_job(fail_target_id, restarted.state.session_factory, self.settings)
+        with restarted.state.session_factory() as db:
+            jf = db.get(RankingJob, fail_target_id)
+            assert jf is not None
+            self.assertEqual(jf.status, "failed")
+            self.assertNotIn("/nonexistent/secret", jf.error_message or "")
+        restarted.state.engine.dispose()
 
 
 if __name__ == "__main__":

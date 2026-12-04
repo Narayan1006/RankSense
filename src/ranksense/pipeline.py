@@ -10,8 +10,14 @@ from typing import Any
 import numpy as np
 
 from ranksense.bm25 import BM25Retriever, build_candidate_text
+from ranksense.cache import CachedPoolIndex
 from ranksense.config import RankingConfig
-from ranksense.features import compute_composite, extract_all_features
+from ranksense.features import (
+    FEATURE_NAMES,
+    compute_composite,
+    extract_all_features,
+    percentile_normalize,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +31,7 @@ class RankedCandidate:
     ranknet_score: float
     reasoning: str
     candidate: dict[str, Any]
+    feature_breakdown: dict[str, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -122,8 +129,9 @@ def rank_candidates(
     model: Any | None = None,
     config: RankingConfig | None = None,
     rescale: bool = True,
+    cached_index: CachedPoolIndex | None = None,
 ) -> RankingResult:
-    """Run the 2-stage BM25 + RankNet pipeline on a list of candidate dicts."""
+    """Run the 2-stage BM25 + RankNet pipeline (reusing cached_index when provided)."""
     cfg = config or RankingConfig()
     total_t0 = time.perf_counter()
     n_cands = len(candidates)
@@ -139,10 +147,13 @@ def rank_candidates(
             used_fallback_composite=False,
         )
 
-    # Stage 1: BM25 retrieval on titles
+    # Stage 1: BM25 retrieval on titles (reuse cached index if available)
     t_bm25_start = time.perf_counter()
-    corpus = [build_candidate_text(c) for c in candidates]
-    bm25 = BM25Retriever().fit(corpus)
+    if cached_index is not None:
+        bm25 = cached_index.bm25
+    else:
+        corpus = [build_candidate_text(c) for c in candidates]
+        bm25 = BM25Retriever().fit(corpus)
     bm25_raw = bm25.score_all(jd_text)
     b_min, b_max = float(bm25_raw.min()), float(bm25_raw.max())
     bm25_norm = (bm25_raw - b_min) / (b_max - b_min + 1e-9)
@@ -154,7 +165,10 @@ def rank_candidates(
 
     # Stage 2: Behavioral feature extraction + RankNet scoring
     t_s2_start = time.perf_counter()
-    _, normed = extract_all_features(candidates, config=cfg)
+    if cached_index is not None:
+        normed = percentile_normalize(cached_index.raw_features)
+    else:
+        _, normed = extract_all_features(candidates, config=cfg)
     topk_normed = normed[top_k_idx]
 
     used_fallback = False
@@ -204,6 +218,10 @@ def rank_candidates(
     for pos, final_score in zip(top_n_pos, final_scores, strict=True):
         cand_idx = int(top_k_idx[pos])
         cand = candidates[cand_idx]
+        breakdown = {
+            name: round(float(normed[cand_idx, j]), 4)
+            for j, name in enumerate(FEATURE_NAMES)
+        }
         items.append(
             RankedCandidate(
                 candidate_id=str(cand.get("candidate_id", "")),
@@ -213,6 +231,7 @@ def rank_candidates(
                 ranknet_score=float(ranknet_sc[pos]),
                 reasoning=build_reasoning(cand, float(bm25_norm[cand_idx])),
                 candidate=cand,
+                feature_breakdown=breakdown,
             )
         )
 
@@ -227,6 +246,7 @@ def rank_candidates(
             ranknet_score=item.ranknet_score,
             reasoning=item.reasoning,
             candidate=item.candidate,
+            feature_breakdown=item.feature_breakdown,
         )
         for i, item in enumerate(items)
     ]

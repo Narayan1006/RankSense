@@ -58,6 +58,8 @@ class CandidatePool(Base):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     source_filename: Mapped[str] = mapped_column(String(255), nullable=False)
     candidate_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    index_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
     index_cache_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     created_by_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
@@ -78,15 +80,17 @@ class RankingJob(Base):
     created_by_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
-    mode: Mapped[str] = mapped_column(String(32), nullable=False, default="ranknet")
+    mode: Mapped[str] = mapped_column(String(32), nullable=False, default="heuristic_composite")
     bm25_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.60)
-    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending", index=True)
+    top_n: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued", index=True)
     progress: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     bm25_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     stage2_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     results: Mapped[list[RankingResult]] = relationship(
         back_populates="job", cascade="all, delete-orphan"
@@ -107,6 +111,9 @@ class RankingResult(Base):
     bm25_score: Mapped[float] = mapped_column(Float, nullable=False)
     ranknet_score: Mapped[float] = mapped_column(Float, nullable=False)
     reasoning: Mapped[str] = mapped_column(Text, nullable=False)
+    feature_breakdown_json: Mapped[dict[str, float]] = mapped_column(
+        JSON, nullable=False, default=dict
+    )
     candidate_snapshot_json: Mapped[dict[str, Any]] = mapped_column(
         JSON, nullable=False, default=dict
     )
@@ -117,18 +124,23 @@ class RankingResult(Base):
 class CandidateFeedback(Base):
     __tablename__ = "candidate_feedback"
     __table_args__ = (
-        UniqueConstraint("jd_id", "candidate_id", "user_id", name="uq_feedback_jd_cand_user"),
+        UniqueConstraint("job_id", "user_id", "candidate_id", name="uq_feedback_job_user_cand"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    job_id: Mapped[int] = mapped_column(
+        ForeignKey("ranking_jobs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
     jd_id: Mapped[int] = mapped_column(
         ForeignKey("job_descriptions.id", ondelete="CASCADE"), nullable=False, index=True
     )
     candidate_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
-    user_id: Mapped[int | None] = mapped_column(
-        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    decision: Mapped[str] = mapped_column(String(32), nullable=False)  # shortlist | reject
-    relevance: Mapped[int | None] = mapped_column(Integer, nullable=True)  # optional 0..3
+    label: Mapped[str] = mapped_column(String(32), nullable=False)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )

@@ -181,16 +181,18 @@ Human relevance judgments for evaluation are collected using a blind pooled work
 
 ---
 
-## FastAPI Service & Current Limits
+## FastAPI Service & Known Operational Limits
 
 Run the API locally (after `cp .env.example .env` and `alembic upgrade head`):
 ```bash
 uvicorn ranksense.api.app:create_app --factory --reload
 ```
-- **`POST /rank` is currently synchronous:** Requests block until BM25 indexing and Stage 2 scoring complete (background job execution via `BackgroundTasks` + `RankingJob` DB tracking is scheduled for Milestone 5).
+- **Asynchronous `POST /rank` (`202 Accepted`):** Enqueues a `RankingJob` via FastAPI `BackgroundTasks`, reuses the pool's cached `.npz` BM25 + raw behavioral feature index, and exposes `GET /jobs/{id}`, `GET /jobs/{id}/results`, `POST /jobs/{id}/feedback`, and `GET /jobs/{id}/results.csv` (see [docs/API_CONTRACT.md](docs/API_CONTRACT.md)).
+- **Known single-process limits (by design for Milestone 5a):**
+  - `BackgroundTasks` run in-process and are lost if the server restarts (on startup, any jobs left `queued`/`running` are marked `failed` as interrupted). Production replacement: a dedicated distributed worker queue (e.g., Redis + Celery/RQ/ARQ).
+  - Rate limiting (`/auth/login` 5/60s, `/pools/upload` 10/60s) is process-local in-memory and assumes a single worker. Production replacement: Redis-backed sliding-window/token-bucket limiter.
 - **Upload limits:** `MAX_UPLOAD_BYTES=10485760` (10 MB) and `MAX_UPLOAD_LINES=100000`, with per-line JSON and `candidate_id` validation.
-- **Rate limits (in-memory):** `/auth/login` (`5` requests / `60s` per IP) and `/pools/upload` (`10` requests / `60s` per IP). Because the limiter is process-local in-memory, multi-worker production deployments should replace it with Redis.
-- **Auth:** Argon2 password hashing (`argon2-cffi`), JWT access/refresh tokens (`HS256`, `JWT_SECRET_KEY` required outside `development`), and RBAC (`recruiter`, `admin`).
+- **Auth & Ownership:** Argon2 password hashing (`argon2-cffi`), JWT access/refresh tokens (`HS256`, `JWT_SECRET_KEY` required outside `development`), RBAC (`recruiter`, `admin`), and owner-scoped pools/jobs/feedback.
 
 ---
 

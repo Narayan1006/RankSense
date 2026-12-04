@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -72,14 +72,42 @@ class PoolOut(BaseModel):
     name: str
     source_filename: str
     candidate_count: int
+    content_hash: str | None = None
+    index_version: str | None = None
+    index_cache_path: str | None = None
     created_at: datetime
 
 
-class RankSyncRequest(BaseModel):
+class RankJobCreate(BaseModel):
     jd_id: int
     pool_id: int
-    top_n: int = Field(default=20, ge=1, le=100)
+    top_n: int = Field(default=100, ge=1, le=100)
     bm25_weight: float | None = Field(default=None, ge=0.0, le=1.0)
+    mode: Literal["heuristic_composite", "ranknet"] = "ranknet"
+
+
+class JobAcceptedOut(BaseModel):
+    job_id: int
+    status: str
+
+
+class JobStatusOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    jd_id: int
+    pool_id: int
+    mode: str
+    bm25_weight: float
+    top_n: int
+    status: str
+    progress: int
+    error_message: str | None = None
+    bm25_seconds: float | None = None
+    stage2_seconds: float | None = None
+    created_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
 
 
 class RankedCandidateOut(BaseModel):
@@ -89,14 +117,32 @@ class RankedCandidateOut(BaseModel):
     bm25_score: float
     ranknet_score: float
     reasoning: str
+    feature_breakdown: dict[str, float]
 
 
-class RankSyncResponse(BaseModel):
-    jd_id: int
-    pool_id: int
-    total_candidates: int
-    bm25_seconds: float
-    stage2_seconds: float
-    total_seconds: float
-    used_fallback_composite: bool
+class PaginatedJobResultsOut(BaseModel):
+    job_id: int
+    total: int
+    offset: int
+    limit: int
     results: list[RankedCandidateOut]
+
+
+class FeedbackUpsertRequest(BaseModel):
+    candidate_id: str = Field(min_length=1, max_length=128)
+    label: Literal["shortlisted", "rejected", "neutral"]
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+class FeedbackOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    job_id: int
+    jd_id: int
+    candidate_id: str
+    user_id: int
+    label: str
+    notes: str | None = None
+    created_at: datetime
+    updated_at: datetime

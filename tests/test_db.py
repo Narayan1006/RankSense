@@ -65,7 +65,8 @@ class TestDatabaseORM(unittest.TestCase):
                     pool_id=1,
                     mode="heuristic_composite",
                     bm25_weight=0.60,
-                    status="completed",
+                    top_n=20,
+                    status="succeeded",
                     progress=100,
                 )
                 session.add(job)
