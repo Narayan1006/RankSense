@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { ApiError, type RankSenseClient } from "../api/client";
 import type { UserOut } from "../api/types";
 
@@ -16,6 +16,19 @@ export function AuthScreen({ client, onAuthenticated, sessionNotice }: AuthScree
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [cooldownSeconds, setCooldownSeconds] = useState(0);
+
+  useEffect(() => {
+    if (cooldownSeconds <= 0) {
+      return;
+    }
+    const timerId = window.setInterval(() => {
+      setCooldownSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => {
+      window.clearInterval(timerId);
+    };
+  }, [cooldownSeconds]);
 
   function switchMode(next: AuthMode) {
     setMode(next);
@@ -25,8 +38,9 @@ export function AuthScreen({ client, onAuthenticated, sessionNotice }: AuthScree
   function formatAuthError(err: unknown): string {
     if (err instanceof ApiError) {
       if (err.status === 429) {
-        const wait = err.retryAfter ? ` Try again in ${err.retryAfter}s.` : " Please wait a moment.";
-        return `Too many login attempts.${wait}`;
+        const seconds = err.retryAfter && err.retryAfter > 0 ? err.retryAfter : 60;
+        setCooldownSeconds(seconds);
+        return `Too many login attempts. Try again in ${seconds}s.`;
       }
       if (err.status === 422) {
         return "Please enter a valid email address and a password of at least 8 characters.";
@@ -41,25 +55,28 @@ export function AuthScreen({ client, onAuthenticated, sessionNotice }: AuthScree
     setError(null);
 
     const trimmedEmail = email.trim();
+    const submittedPassword = password;
     if (!trimmedEmail || !trimmedEmail.includes("@")) {
       setError("Please enter a valid email address.");
       return;
     }
-    if (mode === "register" && password.length < 8) {
+    if (mode === "register" && submittedPassword.length < 8) {
       setError("Password must be at least 8 characters.");
       return;
     }
-    if (!password) {
+    if (!submittedPassword) {
       setError("Please enter your password.");
       return;
     }
 
+    // Clear password from React state immediately on submit
+    setPassword("");
     setLoading(true);
     try {
       if (mode === "register") {
-        await client.register({ email: trimmedEmail, password });
+        await client.register({ email: trimmedEmail, password: submittedPassword });
       }
-      await client.login({ email: trimmedEmail, password });
+      await client.login({ email: trimmedEmail, password: submittedPassword });
       const user = await client.me();
       onAuthenticated(user);
     } catch (err) {
@@ -68,6 +85,11 @@ export function AuthScreen({ client, onAuthenticated, sessionNotice }: AuthScree
       setLoading(false);
     }
   }
+
+  const displayedError =
+    cooldownSeconds > 0
+      ? `Too many login attempts. Try again in ${cooldownSeconds}s.`
+      : error;
 
   return (
     <main
@@ -133,15 +155,15 @@ export function AuthScreen({ client, onAuthenticated, sessionNotice }: AuthScree
             </div>
           </div>
 
-          {sessionNotice && !error && (
+          {sessionNotice && !displayedError && (
             <div className="alert-warn" role="status" style={{ marginBottom: 18 }}>
               {sessionNotice}
             </div>
           )}
 
-          {error && (
+          {displayedError && (
             <div id="auth-error" className="alert-error" role="alert" style={{ marginBottom: 18 }}>
-              {error}
+              {displayedError}
             </div>
           )}
 
@@ -160,8 +182,8 @@ export function AuthScreen({ client, onAuthenticated, sessionNotice }: AuthScree
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 disabled={loading}
-                aria-invalid={Boolean(error)}
-                aria-describedby={error ? "auth-error" : undefined}
+                aria-invalid={Boolean(displayedError)}
+                aria-describedby={displayedError ? "auth-error" : undefined}
                 required
               />
             </div>
@@ -180,8 +202,8 @@ export function AuthScreen({ client, onAuthenticated, sessionNotice }: AuthScree
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 disabled={loading}
-                aria-invalid={Boolean(error)}
-                aria-describedby={error ? "auth-error" : undefined}
+                aria-invalid={Boolean(displayedError)}
+                aria-describedby={displayedError ? "auth-error" : undefined}
                 required
               />
             </div>
@@ -190,15 +212,17 @@ export function AuthScreen({ client, onAuthenticated, sessionNotice }: AuthScree
               type="submit"
               className="btn-primary"
               style={{ width: "100%" }}
-              disabled={loading}
+              disabled={loading || cooldownSeconds > 0}
             >
               {loading
                 ? mode === "login"
                   ? "Signing in..."
                   : "Creating account..."
-                : mode === "login"
-                  ? "Sign in"
-                  : "Create recruiter account"}
+                : cooldownSeconds > 0
+                  ? `Wait ${cooldownSeconds}s`
+                  : mode === "login"
+                    ? "Sign in"
+                    : "Create recruiter account"}
             </button>
           </form>
         </section>

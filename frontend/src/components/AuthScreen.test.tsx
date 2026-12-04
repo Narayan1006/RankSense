@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { RankSenseClient } from "../api/client";
 import { AuthScreen } from "./AuthScreen";
 
@@ -11,6 +11,10 @@ function jsonResponse(body: unknown, status = 200, headers?: Record<string, stri
 }
 
 describe("AuthScreen", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("renders login and register tabs without any role selection input", () => {
     const client = new RankSenseClient({ baseUrl: "http://api.test" });
     render(<AuthScreen client={client} onAuthenticated={vi.fn()} />);
@@ -106,5 +110,37 @@ describe("AuthScreen", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("at least 8 characters");
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("clears 429 countdown timer on unmount and clears password input on submit", async () => {
+    vi.useFakeTimers();
+    const clearSpy = vi.spyOn(window, "clearInterval");
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      jsonResponse({ detail: "Rate limit exceeded" }, 429, { "Retry-After": "10" })
+    );
+
+    const client = new RankSenseClient({ baseUrl: "http://api.test", fetchImpl: fetchMock });
+    const { unmount } = render(<AuthScreen client={client} onAuthenticated={vi.fn()} />);
+
+    const pwdInput = screen.getByLabelText(/password/i) as HTMLInputElement;
+    fireEvent.change(screen.getByLabelText(/work email/i), {
+      target: { value: "rec@example.com" },
+    });
+    fireEvent.change(pwdInput, {
+      target: { value: "StrongPass123!" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    // Password cleared from input state immediately
+    expect(pwdInput.value).toBe("");
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("Try again in 10s.");
+
+    unmount();
+    expect(clearSpy).toHaveBeenCalled();
+    clearSpy.mockRestore();
   });
 });
