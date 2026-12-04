@@ -1,4 +1,4 @@
-"""Offline evaluation harness: NDCG@K, MRR, Precision@K, bootstrap CIs, and blind worksheet pooling."""
+"""Offline evaluation: NDCG@K, MRR, Precision@K, bootstrap CIs, and blind worksheet."""
 from __future__ import annotations
 
 import csv
@@ -194,7 +194,7 @@ def rank_with_mode(
     model_path: str | Path | None = None,
     config: RankingConfig | None = None,
 ) -> list[str]:
-    """Return ordered candidate_ids for a specific baseline mode (no silent fallback for ranknet)."""
+    """Return ordered candidate_ids for a baseline mode (no silent fallback)."""
     cfg = config or RankingConfig()
     n_cands = len(candidates)
     if n_cands == 0:

@@ -20,7 +20,9 @@ def main() -> None:
     ap.add_argument("--candidates", required=True, help="Path to candidates JSONL file")
     ap.add_argument("--jd", required=True, help="Path to Job Description text file")
     ap.add_argument("--out", default="output/submission.csv", help="Output CSV path")
-    ap.add_argument("--model", default="models/model.pt", help="Path to trained RankNet weights")
+    ap.add_argument(
+        "--model", default="models/model.pt", help="Path to trained RankNet weights"
+    )
     ap.add_argument("--top-k", type=int, default=1000, help="BM25 pool size (default: 1000)")
     ap.add_argument("--top-n", type=int, default=100, help="Number of top candidates (default: 100)")
     ap.add_argument(

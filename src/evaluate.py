@@ -15,7 +15,9 @@ from ranksense.eval import evaluate_baselines, load_eval_labels
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Evaluate BM25-only vs Heuristic Composite vs RankNet.")
+    ap = argparse.ArgumentParser(
+        description="Evaluate BM25-only vs Heuristic Composite vs RankNet."
+    )
     ap.add_argument("--candidates", default="data/sample_demo.jsonl")
     ap.add_argument("--jd", default="data/job_description.txt")
     ap.add_argument("--labels", default="data/eval_labels_draft.jsonl")

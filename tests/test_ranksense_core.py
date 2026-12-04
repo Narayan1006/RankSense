@@ -14,9 +14,11 @@ if _SRC_DIR not in sys.path:
 
 try:
     import torch
+
     from ranksense.model import RankNet, load_model, pairwise_loss, predict_scores
+
     _TORCH_AVAILABLE = True
-except Exception:
+except (ImportError, OSError):
     _TORCH_AVAILABLE = False
 
 from ranksense.bm25 import BM25Retriever, build_candidate_text
@@ -232,7 +234,9 @@ class TestModelAndPipeline(unittest.TestCase):
                 yoe=7.0,
                 github=92.0,
                 last_active="2026-03-28",
-                description="Deployed production ranking and retrieval pipeline serving million users.",
+                description=(
+                    "Deployed production ranking and retrieval pipeline serving million users."
+                ),
             ),
             _sample_candidate(
                 cid="CAND_02_NLP_SR",
@@ -285,7 +289,10 @@ class TestModelAndPipeline(unittest.TestCase):
         )
         res = rank_candidates(
             candidates=fixture,
-            jd_text="Senior Machine Learning Engineer for ranking, retrieval, and semantic search systems.",
+            jd_text=(
+                "Senior Machine Learning Engineer for ranking, retrieval, "
+                "and semantic search systems."
+            ),
             model_path=None,
             config=cfg,
             rescale=True,

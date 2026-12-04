@@ -125,7 +125,9 @@ class BM25Retriever:
             dtype=np.float32,
         )
         self.idf = np.log((n_docs - df + 0.5) / (df + 0.5) + 1.0).astype(np.float32)
-        logger.debug("BM25 built: vocab=%d docs=%d in %.2fs", n_vocab, n_docs, time.perf_counter() - t0)
+        logger.debug(
+            "BM25 built: vocab=%d docs=%d in %.2fs", n_vocab, n_docs, time.perf_counter() - t0
+        )
         return self
 
     def score_all(self, query: str) -> np.ndarray:

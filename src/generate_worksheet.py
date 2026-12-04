@@ -16,9 +16,9 @@ from ranksense.eval import generate_blind_worksheet
 
 def main() -> None:
     ap = argparse.ArgumentParser(
-        description="Generate blind labeling worksheet CSV (supports full 100k dataset via --candidates)."
+        description="Generate blind labeling worksheet CSV (supports full dataset)."
     )
-    ap.add_argument("--candidates", default="data/sample_demo.jsonl", help="Path to candidates JSONL")
+    ap.add_argument("--candidates", default="data/sample_demo.jsonl", help="Candidates JSONL path")
     ap.add_argument("--model", default="models/model.pt", help="Path to RankNet weights")
     ap.add_argument("--out", default="data/labeling_worksheet.csv", help="Output CSV path")
     ap.add_argument("--top-n", type=int, default=20, help="Top N per mode to pool (default: 20)")

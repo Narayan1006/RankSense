@@ -1,4 +1,4 @@
-"""Unit tests for offline evaluation harness (NDCG@10, MRR, Precision@5, bootstrap CI, worksheet)."""
+"""Unit tests for offline evaluation harness."""
 from __future__ import annotations
 
 import csv
@@ -13,8 +13,9 @@ if _SRC_DIR not in sys.path:
 
 try:
     import torch  # noqa: F401
+
     _TORCH_AVAILABLE = True
-except Exception:
+except (ImportError, OSError):
     _TORCH_AVAILABLE = False
 
 from ranksense.config import get_config_for_jd
@@ -69,7 +70,9 @@ class TestEvalMetrics(unittest.TestCase):
         self.assertLessEqual(hi, 1.0)
 
     def test_load_eval_labels_validates_range(self) -> None:
-        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False, encoding="utf-8") as tmp:
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".jsonl", delete=False, encoding="utf-8"
+        ) as tmp:
             tmp.write('{"jd_id": "jd1", "candidate_id": "C1", "relevance": 3}\n')
             tmp.write('{"jd_id": "jd2", "candidate_id": "C2", "relevance": 1}\n')
             tmp_path = Path(tmp.name)
@@ -79,7 +82,9 @@ class TestEvalMetrics(unittest.TestCase):
         finally:
             tmp_path.unlink(missing_ok=True)
 
-        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False, encoding="utf-8") as bad:
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".jsonl", delete=False, encoding="utf-8"
+        ) as bad:
             bad.write('{"jd_id": "jd1", "candidate_id": "C1", "relevance": 5}\n')
             bad_path = Path(bad.name)
         try:
@@ -94,7 +99,9 @@ class TestBaselineEvaluationAndWorksheet(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         cands = load_candidates(root / "data" / "sample_demo.jsonl").candidates
         jd_text = (root / "data" / "job_description.txt").read_text(encoding="utf-8")
-        labels = load_eval_labels(root / "data" / "eval_labels_draft.jsonl", jd_id="redrob_senior_ml")
+        labels = load_eval_labels(
+            root / "data" / "eval_labels_draft.jsonl", jd_id="redrob_senior_ml"
+        )
 
         results = evaluate_baselines(
             candidates=cands,
@@ -111,8 +118,16 @@ class TestBaselineEvaluationAndWorksheet(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         cands = load_candidates(root / "data" / "sample_demo.jsonl").candidates[:40]
         jds = [
-            ("redrob_senior_ml", (root / "data" / "job_description.txt").read_text(encoding="utf-8"), get_config_for_jd("redrob_senior_ml")),
-            ("backend_senior", (root / "data" / "job_description_backend.txt").read_text(encoding="utf-8"), get_config_for_jd("backend_senior")),
+            (
+                "redrob_senior_ml",
+                (root / "data" / "job_description.txt").read_text(encoding="utf-8"),
+                get_config_for_jd("redrob_senior_ml"),
+            ),
+            (
+                "backend_senior",
+                (root / "data" / "job_description_backend.txt").read_text(encoding="utf-8"),
+                get_config_for_jd("backend_senior"),
+            ),
         ]
         with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8") as tmp:
             out_path = Path(tmp.name)
@@ -163,7 +178,10 @@ class TestBaselineEvaluationAndWorksheet(unittest.TestCase):
                 merge_existing=True,
             )
             with out_path.open("r", encoding="utf-8") as f:
-                merged = {(r["jd_id"], r["candidate_id"]): r["relevance"] for r in csv.DictReader(f)}
+                merged = {
+                    (r["jd_id"], r["candidate_id"]): r["relevance"]
+                    for r in csv.DictReader(f)
+                }
             self.assertEqual(merged[labeled_key], "3")
         finally:
             out_path.unlink(missing_ok=True)

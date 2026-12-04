@@ -300,7 +300,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 detail=f"Upload exceeds {app_cfg.max_upload_lines} line limit",
             )
         if not lines:
-            raise HTTPException(status_code=400, detail="Uploaded file contains no candidate records")
+            raise HTTPException(
+                status_code=400, detail="Uploaded file contains no candidate records"
+            )
 
         # Validate every record strictly without leaking internal paths or tracebacks
         import json as _json

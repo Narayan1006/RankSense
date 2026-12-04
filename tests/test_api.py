@@ -1,4 +1,4 @@
-"""Integration tests for FastAPI endpoints, Argon2/JWT auth, RBAC, upload limits, and rate limiting."""
+"""Integration tests for FastAPI endpoints, Argon2/JWT auth, RBAC, and rate limiting."""
 from __future__ import annotations
 
 import json
@@ -12,16 +12,20 @@ if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
 
 try:
-    from fastapi.testclient import TestClient  # noqa: F401
     import argon2  # noqa: F401
     import jwt  # noqa: F401
     import sqlalchemy  # noqa: F401
+    from fastapi.testclient import TestClient  # noqa: F401
+
     _API_AVAILABLE = True
 except ImportError:
     _API_AVAILABLE = False
 
 
-@unittest.skipUnless(_API_AVAILABLE, "fastapi/auth/sqlalchemy dependencies not installed in current environment")
+@unittest.skipUnless(
+    _API_AVAILABLE,
+    "fastapi/auth/sqlalchemy dependencies not installed in current environment",
+)
 class TestRankSenseAPI(unittest.TestCase):
     def setUp(self) -> None:
         from fastapi.testclient import TestClient
@@ -127,14 +131,18 @@ class TestRankSenseAPI(unittest.TestCase):
             json={
                 "slug": "ml-eng",
                 "title": "Senior ML Engineer",
-                "jd_text": "Looking for a Senior ML Engineer with ranking and retrieval experience.",
+                "jd_text": (
+                    "Looking for a Senior ML Engineer with ranking and retrieval experience."
+                ),
             },
         )
         self.assertEqual(jd_resp.status_code, 201)
         jd_id = jd_resp.json()["id"]
 
         # Recruiter tries admin-only DELETE -> 403
-        self.assertEqual(self.client.delete(f"/jds/{jd_id}", headers=rec_hdr).status_code, 403)
+        self.assertEqual(
+            self.client.delete(f"/jds/{jd_id}", headers=rec_hdr).status_code, 403
+        )
 
         # Admin deletes JD -> 204
         adm_hdr = {"Authorization": f"Bearer {admin_tokens['access_token']}"}
@@ -144,9 +152,13 @@ class TestRankSenseAPI(unittest.TestCase):
         self._register_and_login("rate@example.com", "StrongPass123!")
         self.app.state.rate_limiter.reset()
         for _ in range(self.settings.login_rate_limit):
-            r = self.client.post("/auth/login", json={"email": "rate@example.com", "password": "wrong"})
+            r = self.client.post(
+                "/auth/login", json={"email": "rate@example.com", "password": "wrong"}
+            )
             self.assertEqual(r.status_code, 401)
-        blocked = self.client.post("/auth/login", json={"email": "rate@example.com", "password": "wrong"})
+        blocked = self.client.post(
+            "/auth/login", json={"email": "rate@example.com", "password": "wrong"}
+        )
         self.assertEqual(blocked.status_code, 429)
 
     def test_upload_validation_limits_rate_limit_and_sync_ranking(self) -> None:
@@ -164,7 +176,9 @@ class TestRankSenseAPI(unittest.TestCase):
         self.assertEqual(r_big.status_code, 413)
 
         # Too many lines (>5) -> 400
-        many_lines = "\n".join(json.dumps({"candidate_id": f"C{i}"}) for i in range(6)).encode("utf-8")
+        many_lines = "\n".join(
+            json.dumps({"candidate_id": f"C{i}"}) for i in range(6)
+        ).encode("utf-8")
         r_lines = self.client.post(
             "/pools/upload",
             headers=hdr,
@@ -190,8 +204,19 @@ class TestRankSenseAPI(unittest.TestCase):
         valid_cand = json.dumps({
             "candidate_id": "CAND_1",
             "profile": {"current_title": "Senior ML Engineer", "years_of_experience": 7.0},
-            "career_history": [{"title": "Senior ML Engineer", "company": "Acme", "duration_months": 36, "description": "Deployed production ranking pipeline."}],
-            "redrob_signals": {"github_activity_score": 85, "recruiter_response_rate": 0.9, "open_to_work_flag": True},
+            "career_history": [
+                {
+                    "title": "Senior ML Engineer",
+                    "company": "Acme",
+                    "duration_months": 36,
+                    "description": "Deployed production ranking pipeline.",
+                }
+            ],
+            "redrob_signals": {
+                "github_activity_score": 85,
+                "recruiter_response_rate": 0.9,
+                "open_to_work_flag": True,
+            },
         }).encode("utf-8")
         r_ok = self.client.post(
             "/pools/upload",
@@ -205,11 +230,17 @@ class TestRankSenseAPI(unittest.TestCase):
         r_jd = self.client.post(
             "/jds",
             headers=hdr,
-            json={"slug": "sr-ml", "title": "Senior ML Engineer", "jd_text": "Senior ML Engineer ranking systems."},
+            json={
+                "slug": "sr-ml",
+                "title": "Senior ML Engineer",
+                "jd_text": "Senior ML Engineer ranking systems.",
+            },
         )
         jd_id = r_jd.json()["id"]
 
-        r_rank = self.client.post("/rank", headers=hdr, json={"jd_id": jd_id, "pool_id": pool_id, "top_n": 5})
+        r_rank = self.client.post(
+            "/rank", headers=hdr, json={"jd_id": jd_id, "pool_id": pool_id, "top_n": 5}
+        )
         self.assertEqual(r_rank.status_code, 200, r_rank.text)
         body = r_rank.json()
         self.assertEqual(body["total_candidates"], 1)
