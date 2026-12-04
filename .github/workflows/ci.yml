@@ -44,6 +44,20 @@ jobs:
 
       - name: Run offline evaluation (full_corpus + labeled_only with real RankNet)
         run: |
-          python src/evaluate.py
-          echo "---"
-          python src/evaluate.py --labeled-only
+          {
+            echo "### Offline Evaluation (Real RankNet)"
+            echo '```'
+            python src/evaluate.py
+            echo "---"
+            python src/evaluate.py --labeled-only
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Generate blind 3-mode labeling worksheet (preserving existing labels)
+        run: python src/generate_worksheet.py
+
+      - name: Upload worksheet artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: labeling-worksheet
+          path: data/labeling_worksheet.csv

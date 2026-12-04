@@ -13,6 +13,8 @@ short_description: Intelligent ranking via BM25 & RankNet
 # Intelligent Candidate Ranking System
 ### India Runs by Redrob AI — Track 1: Intelligent Candidate Discovery
 
+[![RankSense CI](https://github.com/Narayan1006/RankSense/actions/workflows/ci.yml/badge.svg)](https://github.com/Narayan1006/RankSense/actions/workflows/ci.yml)
+
 **🚀 Live Demo / Deployed App:** [https://huggingface.co/spaces/Narayan1006/Ranksense](https://huggingface.co/spaces/Narayan1006/Ranksense)
 
 > [!NOTE]
