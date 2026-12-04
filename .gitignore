@@ -2,11 +2,23 @@
 [PUB] India_runs_data_and_ai_challenge/
 [PUB] India_runs_data_and_ai_challenge.zip
 
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Local databases & uploads
+*.db
+*.sqlite
+*.sqlite3
+data/uploads/
+
 # Python cache
 __pycache__/
 *.pyc
 *.pyo
 *.pyd
+*.egg-info/
 
 # Virtual environments
 venv/

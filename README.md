@@ -153,6 +153,25 @@ Dataset has **~30 synthetic description templates** randomly assigned — descri
 
 See [TECHNICAL_REPORT.md](TECHNICAL_REPORT.md) for full analysis.
 
+> [!IMPORTANT]
+> **Evaluation Note:** Offline metrics computed on small judgment sets (such as `data/eval_labels_draft.jsonl`, which contains 24 AI-assisted draft labels) are **directional only**.
+> - **Primary metric:** `full_corpus (unlabeled=0)` is the primary evaluation scope. `labeled_only` is reported as a secondary diagnostic only because filtering out unlabeled items **inflates** NDCG@10 and Precision@5.
+> - **Uncertainty:** On the current 24 draft labels, `bm25_only` (`NDCG@10 = 0.8594`, 95% CI `[0.605, 0.937]`) and `heuristic_composite` (`NDCG@10 = 0.8737`, 95% CI `[0.679, 0.962]`) have **overlapping 95% bootstrap confidence intervals**, so **no statistically significant difference** is shown yet.
+> - Use `src/generate_worksheet.py` to build a blind labeling worksheet for human-verified evaluation once all three modes (including `RankNet`) are available.
+
+---
+
+## FastAPI Service & Current Limits
+
+Run the API locally (after `cp .env.example .env` and `alembic upgrade head`):
+```bash
+uvicorn ranksense.api.app:create_app --factory --reload
+```
+- **`POST /rank` is currently synchronous:** Requests block until BM25 indexing and Stage 2 scoring complete (background job execution via `BackgroundTasks` + `RankingJob` DB tracking is scheduled for Milestone 5).
+- **Upload limits:** `MAX_UPLOAD_BYTES=10485760` (10 MB) and `MAX_UPLOAD_LINES=100000`, with per-line JSON and `candidate_id` validation.
+- **Rate limits (in-memory):** `/auth/login` (`5` requests / `60s` per IP) and `/pools/upload` (`10` requests / `60s` per IP). Because the limiter is process-local in-memory, multi-worker production deployments should replace it with Redis.
+- **Auth:** Argon2 password hashing (`argon2-cffi`), JWT access/refresh tokens (`HS256`, `JWT_SECRET_KEY` required outside `development`), and RBAC (`recruiter`, `admin`).
+
 ---
 
 ## Top 5 Ranked Candidates

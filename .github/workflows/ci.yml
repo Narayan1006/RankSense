@@ -1,0 +1,49 @@
+name: RankSense CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  test-and-evaluate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install CPU PyTorch and project dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install -e ".[dev]"
+
+      - name: Lint with ruff
+        run: ruff check src tests
+
+      - name: Verify Alembic migrations and idempotent seed
+        env:
+          DATABASE_URL: sqlite:///./ci_ranksense.db
+        run: |
+          alembic upgrade head
+          alembic downgrade base
+          alembic upgrade head
+          python -m ranksense.db.seed
+          python -m ranksense.db.seed
+          rm -f ci_ranksense.db
+
+      - name: Run full test suite (including RankNet & DB)
+        run: python -m unittest discover -s tests -v
+
+      - name: Run offline evaluation (full_corpus + labeled_only with real RankNet)
+        run: |
+          python src/evaluate.py
+          echo "---"
+          python src/evaluate.py --labeled-only

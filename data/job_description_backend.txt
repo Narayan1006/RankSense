@@ -1,0 +1,11 @@
+Senior Backend Engineer — Distributed Systems & APIs
+
+About the role
+We are hiring a Senior Backend Engineer to design, build, and scale our core APIs, data pipelines, and distributed services. You will own high-throughput Python/Go microservices, PostgreSQL data models, caching layers, and asynchronous background job queues.
+
+What we are looking for
+- 5–9 years of production software engineering experience building backend services at scale.
+- Deep experience with relational databases (PostgreSQL), query optimization, schema migrations, and transactional consistency.
+- Production experience with REST APIs, distributed systems, Redis/message queues, Docker, and Kubernetes.
+- Strong focus on reliability, latency, observability, automated testing, and clean system architecture.
+- Product company engineering background preferred over pure IT consulting/outsourcing.

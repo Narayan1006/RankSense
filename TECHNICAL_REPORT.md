@@ -315,3 +315,29 @@ COMPOSITE_WEIGHTS = np.array([
 | `src/ranknet.py` | ~45 | RankNet architecture: 11→64→32→1. Pairwise BCE loss. Load/save utilities. |
 | `src/train.py` | ~145 | Full training pipeline: load → BM25 → features → pairs → train → save model.pt |
 | `src/rank.py` | ~240 | Inference: load → BM25 → top-1000 → features → RankNet → blend → validate → CSV |
+
+---
+
+## 12. Post-Hackathon Engineering Audit & Known Limitations
+
+### 12.1 Pseudo-Label Honesty
+The pre-trained `models/model.pt` weights were trained in `src/train.py` on **heuristic pseudo-labels** (`0.60 * bm25_norm + 0.40 * behav_composite`), not real recruiter hire or shortlist outcomes. A dedicated feedback loop (collecting real recruiter judgments) is required to move `RankNet` beyond approximating the linear heuristic.
+
+### 12.2 Non-ML JD Limitation (`backend_senior`)
+When evaluating `data/job_description_backend.txt` against `data/sample_demo.jsonl` (200 candidates) using `get_config_for_jd("backend_senior")`, the top 5 ranked candidates under `heuristic_composite` were 4× `Software Engineer` and **`Data Analyst` (`CAND_0077488`) at #2**.
+- **Why this happens:** When exact `Senior Backend Engineer` titles are sparse in a small pool, BM25 title overlap on generic tokens (`data`, `engineer`, `systems`) combined with strong role-agnostic behavioral signals (high response rate, open-to-work, 5–9 YoE) can elevate an adjacent `Data Analyst` above other engineering profiles.
+
+### 12.3 Behavioral Feature Bias Audit (All 11 Features)
+| Feature | Role-Agnostic? | Known Bias / Assumption |
+|---|---|---|
+| `github_activity_score` | Yes | Favors candidates with public GitHub activity; penalizes enterprise/closed-source backend engineers. |
+| `recruiter_response_rate` | Yes | Measures outreach responsiveness, not technical depth. |
+| `recency_score` | Yes | Favors recently active platform users over passive high-fit candidates. |
+| `interview_completion_rate` | Yes | Measures process follow-through; noisy for candidates with few platform interviews. |
+| `notice_score` | Yes | Linearly penalizes >30d notice periods regardless of role scarcity. |
+| `open_to_work` | Yes | Binary boost for active seekers; disadvantages passive candidates. |
+| `relocation_bonus` | Yes | Assumes onsite/hybrid relocation willingness is required. |
+| `yoe_sweet_spot` | Configurable | Defaults to a 5–9 yr bell curve (peak 7); must be tuned per seniority level. |
+| `consulting_penalty` | Yes | Uniformly penalizes Indian IT services firms (`CONSULTING_FIRMS`), even for strong individual contributors. |
+| `title_relevance_score` | No (JD-scoped) | Driven by `RankingConfig.role_signals` (`ML_TITLE_SIGNALS` vs `BACKEND_ROLE_SIGNALS`). |
+| `career_depth_score` | No (JD-scoped) | Driven by `RankingConfig.production_evidence`; still relies on keyword hits in descriptions. |
