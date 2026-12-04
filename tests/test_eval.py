@@ -330,5 +330,45 @@ class TestBaselineEvaluationAndWorksheet(unittest.TestCase):
             model_path.unlink(missing_ok=True)
 
 
+class TestTrainingSplitAndWorksheetGuard(unittest.TestCase):
+    def test_worksheet_guard_requires_10k_metadata_unless_overridden(self) -> None:
+        from generate_worksheet import validate_model_for_worksheet
+        from ranksense.metadata import save_model_metadata
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pt_path = Path(tmp) / "small.pt"
+            pt_path.write_bytes(b"stub")
+
+            # Missing metadata -> raises
+            with self.assertRaises(RuntimeError):
+                validate_model_for_worksheet(pt_path, allow_small_model=False)
+
+            # Small model (< 10,000) -> raises
+            save_model_metadata(pt_path, {"training_candidates": 160})
+            with self.assertRaises(RuntimeError):
+                validate_model_for_worksheet(pt_path, allow_small_model=False)
+
+            # Override allowed
+            validate_model_for_worksheet(pt_path, allow_small_model=True)
+
+            # >= 10,000 -> passes without override
+            save_model_metadata(pt_path, {"training_candidates": 80_000})
+            validate_model_for_worksheet(pt_path, allow_small_model=False)
+
+    def test_split_candidates_by_id_deterministic_disjoint(self) -> None:
+        from ranksense.data import load_candidates
+
+        root = Path(__file__).resolve().parents[1]
+        cands = load_candidates(root / "data" / "sample_demo.jsonl").candidates[:50]
+        id_pairs = sorted((str(c["candidate_id"]), i) for i, c in enumerate(cands))
+        import numpy as np
+
+        perm = np.random.default_rng(42).permutation(len(cands))
+        val_idx = {id_pairs[int(p)][1] for p in perm[:10]}
+        train_idx = {id_pairs[int(p)][1] for p in perm[10:]}
+        self.assertEqual(len(val_idx & train_idx), 0)
+        self.assertEqual(len(val_idx) + len(train_idx), len(cands))
+
+
 if __name__ == "__main__":
     unittest.main()

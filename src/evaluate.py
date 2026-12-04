@@ -18,6 +18,7 @@ from ranksense.eval import (
     load_eval_labels,
     rank_with_mode,
 )
+from ranksense.metadata import load_model_metadata
 
 
 def main() -> None:
@@ -60,10 +61,22 @@ def main() -> None:
     )
 
     mode_desc = "labeled_only" if args.labeled_only else "full_corpus (unlabeled=0)"
+    meta = load_model_metadata(args.model)
+    if meta:
+        meta_str = (
+            f"train_cands={meta.get('training_candidates')} "
+            f"held_out_acc={meta.get('held_out_pairwise_accuracy')} "
+            f"seed={meta.get('seed')} commit={meta.get('git_commit')} "
+            f"trained_at={meta.get('trained_at')}"
+        )
+    else:
+        meta_str = "no metadata sidecar (legacy checkpoint)"
+
     print(
         f"[evaluate] Candidates={len(loaded.candidates)}  "
-        f"Labels={len(labels)} (jd_id={args.jd_id})  Scope={mode_desc}\n"
+        f"Labels={len(labels)} (jd_id={args.jd_id})  Scope={mode_desc}"
     )
+    print(f"[evaluate] Model={args.model}  Metadata=({meta_str})\n")
     print(f"{'Mode':<22} {'NDCG@10 (95% CI)':<24} {'MRR':>7} {'P@5':>7} {'Time(s)':>8}  Top-3 IDs")
     print("-" * 100)
 

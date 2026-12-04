@@ -12,6 +12,29 @@ if _SRC_DIR not in sys.path:
 from ranksense.config import get_config_for_jd
 from ranksense.data import load_candidates
 from ranksense.eval import generate_blind_worksheet
+from ranksense.metadata import load_model_metadata
+
+MIN_WORKSHEET_TRAIN_CANDIDATES = 10_000
+
+
+def validate_model_for_worksheet(model_path: str | Path, allow_small_model: bool) -> None:
+    """Refuse to generate final worksheet from small/untracked models unless explicitly allowed."""
+    if allow_small_model:
+        return
+    meta = load_model_metadata(model_path)
+    if meta is None:
+        raise RuntimeError(
+            f"Model '{model_path}' has no .meta.json sidecar verifying >= "
+            f"{MIN_WORKSHEET_TRAIN_CANDIDATES:,} training candidates. "
+            "Pass --allow-small-model to override."
+        )
+    train_cands = int(meta.get("training_candidates", 0))
+    if train_cands < MIN_WORKSHEET_TRAIN_CANDIDATES:
+        raise RuntimeError(
+            f"Model '{model_path}' was trained on only {train_cands:,} candidates "
+            f"(minimum {MIN_WORKSHEET_TRAIN_CANDIDATES:,} required). "
+            "Pass --allow-small-model to override."
+        )
 
 
 def main() -> None:
@@ -19,7 +42,7 @@ def main() -> None:
         description="Generate blind labeling worksheet CSV (supports full dataset)."
     )
     ap.add_argument("--candidates", default="data/sample_demo.jsonl", help="Candidates JSONL path")
-    ap.add_argument("--model", default="models/model.pt", help="Path to RankNet weights")
+    ap.add_argument("--model", default="models/ranknet_v2.pt", help="Path to RankNet weights")
     ap.add_argument("--out", default="data/labeling_worksheet.csv", help="Output CSV path")
     ap.add_argument("--top-n", type=int, default=20, help="Top N per mode to pool (default: 20)")
     ap.add_argument(
@@ -28,11 +51,22 @@ def main() -> None:
         help="Allow generating a partial draft worksheet if RankNet is unavailable.",
     )
     ap.add_argument(
+        "--allow-small-model",
+        action="store_true",
+        help="Allow using a model trained on < 10,000 candidates or without metadata.",
+    )
+    ap.add_argument(
         "--no-merge",
         action="store_true",
         help="Do not preserve existing relevance labels if output CSV already exists.",
     )
     args = ap.parse_args()
+
+    try:
+        validate_model_for_worksheet(args.model, allow_small_model=args.allow_small_model)
+    except RuntimeError as exc:
+        print(f"[worksheet] ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)
 
     loaded = load_candidates(args.candidates)
     jds = [

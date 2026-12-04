@@ -1,0 +1,81 @@
+name: Train RankNet v2 (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidates_path:
+        description: "Path to candidates JSONL inside repo"
+        required: true
+        default: "data/sample_demo.jsonl"
+      epochs:
+        description: "Training epochs"
+        required: true
+        default: "20"
+      pairs:
+        description: "Number of training pairs"
+        required: true
+        default: "10000"
+      allow_small_model_worksheet:
+        description: "Allow worksheet generation if training_candidates < 10,000"
+        type: boolean
+        required: true
+        default: false
+
+jobs:
+  train-and-package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install CPU PyTorch and project dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install -e ".[dev]"
+
+      - name: Train RankNet v2 (80/20 held-out split + metadata)
+        run: |
+          python src/train.py \
+            --candidates "${{ inputs.candidates_path }}" \
+            --jd data/job_description.txt \
+            --out models/ranknet_v2.pt \
+            --pairs "${{ inputs.pairs }}" \
+            --epochs "${{ inputs.epochs }}"
+
+      - name: Evaluate trained RankNet v2
+        run: |
+          {
+            echo "### Manual Training Evaluation (models/ranknet_v2.pt)"
+            echo '```'
+            python src/evaluate.py --model models/ranknet_v2.pt
+            echo "---"
+            python src/evaluate.py --model models/ranknet_v2.pt --labeled-only
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Generate blind 3-mode labeling worksheet
+        run: |
+          EXTRA_FLAG=""
+          if [ "${{ inputs.allow_small_model_worksheet }}" = "true" ]; then
+            EXTRA_FLAG="--allow-small-model"
+          fi
+          python src/generate_worksheet.py \
+            --candidates "${{ inputs.candidates_path }}" \
+            --model models/ranknet_v2.pt \
+            $EXTRA_FLAG
+
+      - name: Upload trained model, metadata, and worksheet
+        uses: actions/upload-artifact@v4
+        with:
+          name: ranknet-v2-artifacts
+          path: |
+            models/ranknet_v2.pt
+            models/ranknet_v2.meta.json
+            data/labeling_worksheet.csv

@@ -42,30 +42,17 @@ jobs:
       - name: Run full test suite (including RankNet & DB)
         run: python -m unittest discover -s tests -v
 
-      - name: Train RankNet v2 (raw logits) and run offline evaluation
+      - name: Evaluate against committed model checkpoint
         run: |
-          python src/train.py \
-            --candidates data/sample_demo.jsonl \
-            --jd data/job_description.txt \
-            --out models/ranknet_v2.pt \
-            --pairs 10000 \
-            --epochs 20
+          MODEL_FILE="models/ranknet_v2.pt"
+          if [ ! -f "$MODEL_FILE" ]; then
+            MODEL_FILE="models/model.pt"
+          fi
           {
-            echo "### Offline Evaluation (Real RankNet v2 — Raw Logits + Pool Min-Max)"
+            echo "### Offline Evaluation (Committed Model: $MODEL_FILE)"
             echo '```'
-            python src/evaluate.py --model models/ranknet_v2.pt
+            python src/evaluate.py --model "$MODEL_FILE"
             echo "---"
-            python src/evaluate.py --model models/ranknet_v2.pt --labeled-only
+            python src/evaluate.py --model "$MODEL_FILE" --labeled-only
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Generate blind 3-mode labeling worksheet (preserving existing labels)
-        run: python src/generate_worksheet.py --model models/ranknet_v2.pt
-
-      - name: Upload worksheet and RankNet v2 artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: ranksense-eval-artifacts
-          path: |
-            data/labeling_worksheet.csv
-            models/ranknet_v2.pt

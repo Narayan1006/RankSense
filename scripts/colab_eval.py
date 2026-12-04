@@ -40,12 +40,15 @@ def main() -> None:
         load_eval_labels,
         rank_with_mode,
     )
+    from ranksense.metadata import load_model_metadata
 
     candidates_path = repo_root / "data" / "sample_demo.jsonl"
     jd_path = repo_root / "data" / "job_description.txt"
     labels_path = repo_root / "data" / "eval_labels_draft.jsonl"
     v2_path = repo_root / "models" / "ranknet_v2.pt"
     model_path = v2_path if v2_path.exists() else (repo_root / "models" / "model.pt")
+    meta = load_model_metadata(model_path)
+    print(f"[colab_eval] Model={model_path}  Metadata={meta or 'none (legacy checkpoint)'}")
 
     cands = load_candidates(candidates_path).candidates
     jd_text = jd_path.read_text(encoding="utf-8")

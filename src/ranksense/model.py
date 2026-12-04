@@ -1,7 +1,9 @@
 """Pairwise Learning-to-Rank Neural Network (RankNet)."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -58,3 +60,25 @@ def predict_scores(model: RankNet, normed_matrix: np.ndarray) -> np.ndarray:
         return np.zeros(0, dtype=np.float32)
     t = torch.tensor(normed_matrix, dtype=torch.float32)
     return model.score(t).numpy()
+
+
+def model_metadata_path(model_path: str | Path) -> Path:
+    """Return the JSON metadata sidecar path next to a .pt model file."""
+    p = Path(model_path)
+    return p.with_suffix(".meta.json")
+
+
+def save_model_metadata(model_path: str | Path, metadata: dict[str, Any]) -> Path:
+    """Write model metadata JSON sidecar next to the .pt checkpoint."""
+    meta_path = model_metadata_path(model_path)
+    meta_path.parent.mkdir(parents=True, exist_ok=True)
+    meta_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    return meta_path
+
+
+def load_model_metadata(model_path: str | Path) -> dict[str, Any] | None:
+    """Load model metadata JSON sidecar if it exists, otherwise return None."""
+    meta_path = model_metadata_path(model_path)
+    if not meta_path.exists():
+        return None
+    return json.loads(meta_path.read_text(encoding="utf-8"))
