@@ -19,6 +19,37 @@ This guide covers deploying **RankSense** (`api` + `PostgreSQL 16` + `frontend`)
    - API: `http://localhost:8000/health` and `http://localhost:8000/ready`
    - Frontend: `http://localhost:5173/`
 4. Demo seeding is **off** by default (`SEED_DEMO=false`). Only set `SEED_DEMO=true` for staging/demo environments.
+5. **Database isolation:** `db` (`postgres:16-alpine`) has no `ports:` mapping in `docker-compose.yml` and is **not** published to the host by default; only the `api` container can reach `db:5432` on the internal Compose network.
+6. **Model selection (`MODEL_PATH`):** When `MODEL_PATH` is unset/blank, the API automatically serves `models/ranknet_v2.pt` if present, falling back to `models/model.pt` (the saturated v1 checkpoint kept only for historical comparison). Set `MODEL_PATH=...` in `.env` to override. Sample E2E smoke tests verify system wiring only and are **not** evidence of ranking quality.
+
+---
+
+## 1b. Docker-Based 100k Training, Evaluation & Worksheet Generation
+
+Use the `ml` Compose profile (`docker-compose.yml`) to run PyTorch inside Linux containers on Windows without hitting local DLL policies. Your host dataset folder is mounted read-only at `/host_data`, and only `./models` and `./data` are written back:
+
+```powershell
+$HOST_DATA_DIR = "C:\path\to\folder_with_100k"
+$env:HOST_DATA_DIR = $HOST_DATA_DIR
+
+# 1. Train RankNet v2 (80/20 split + metadata sidecar)
+docker compose --profile ml run --rm ml scripts/colab_train.py `
+  --candidates /host_data/candidates.jsonl `
+  --jd data/job_description.txt `
+  --jd-config redrob_senior_ml `
+  --out models/ranknet_v2.pt
+
+# 2. Evaluate with Spearman matrix and 95% bootstrap CIs (prints model + metadata)
+docker compose --profile ml run --rm ml src/evaluate.py `
+  --candidates /host_data/candidates.jsonl `
+  --model models/ranknet_v2.pt
+
+# 3. Generate blind 3-mode labeling worksheet (preserves existing labels)
+docker compose --profile ml run --rm ml src/generate_worksheet.py `
+  --candidates /host_data/candidates.jsonl `
+  --model models/ranknet_v2.pt `
+  --out data/labeling_worksheet.csv
+```
 
 ---
 

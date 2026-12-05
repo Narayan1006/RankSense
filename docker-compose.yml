@@ -27,11 +27,24 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ranksense}:${POSTGRES_PASSWORD:-ranksense_dev_pw}@db:5432/${POSTGRES_DB:-ranksense}
       UPLOAD_DIR: /app/data/uploads
+      MODEL_PATH: ${MODEL_PATH:-}
       CORS_ORIGINS: '["http://localhost:5173","http://127.0.0.1:5173"]'
     volumes:
       - uploads_cache:/app/data/uploads
+      - ./models:/app/models:ro
     ports:
       - "8000:8000"
+
+  ml:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles: ["ml"]
+    entrypoint: ["python"]
+    volumes:
+      - ./models:/app/models
+      - ./data:/app/data
+      - ${HOST_DATA_DIR:-./data}:/host_data:ro
 
   frontend:
     build:

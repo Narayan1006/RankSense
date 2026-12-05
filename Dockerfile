@@ -33,8 +33,8 @@ COPY alembic.ini ./
 COPY alembic ./alembic
 COPY src ./src
 COPY models ./models
-COPY data/job_description.txt data/job_description_backend.txt data/sample_demo.jsonl ./data/
-COPY scripts/docker-entrypoint.sh ./scripts/docker-entrypoint.sh
+COPY data ./data
+COPY scripts ./scripts
 
 RUN sed -i 's/\r$//' /app/scripts/docker-entrypoint.sh && \
     chmod +x /app/scripts/docker-entrypoint.sh && \

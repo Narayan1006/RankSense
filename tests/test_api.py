@@ -102,6 +102,37 @@ class TestRankSenseAPI(unittest.TestCase):
         self.assertEqual(r_model.status_code, 200)
         self.assertIn("pseudo_label_note", r_model.json())
 
+    def test_model_path_env_overrides_active_model(self) -> None:
+        from ranksense.api.app import create_app
+        from ranksense.api.settings import Settings
+        from ranksense.metadata import save_model_metadata
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            pt_file = tmp_path / "custom_v2.pt"
+            pt_file.write_bytes(b"stub")
+            save_model_metadata(
+                pt_file,
+                {
+                    "jd_config": "redrob_senior_ml",
+                    "training_candidates": 80000,
+                    "held_out_pairwise_accuracy": 0.91,
+                },
+            )
+            custom_app = create_app(
+                Settings(
+                    environment="test",
+                    database_url=f"sqlite:///{tmp_path / 'm.db'}",
+                    model_path=str(pt_file),
+                )
+            )
+            client = self.client.__class__(custom_app)
+            r = client.get("/models/active")
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.json()["model_path"], str(pt_file))
+            self.assertEqual(r.json()["training_candidates"], 80000)
+            custom_app.state.engine.dispose()
+
     def test_register_cannot_escalate_role(self) -> None:
         resp = self.client.post(
             "/auth/register",

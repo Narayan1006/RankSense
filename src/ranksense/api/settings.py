@@ -3,11 +3,17 @@ from __future__ import annotations
 
 import logging
 import secrets
+from pathlib import Path
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger("ranksense.api.settings")
+
+
+def _default_model_path() -> str:
+    v2 = Path("models/ranknet_v2.pt")
+    return str(v2) if v2.exists() else "models/model.pt"
 
 
 class Settings(BaseSettings):
@@ -18,7 +24,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
 
     database_url: str = "sqlite:///./ranksense.db"
-    model_path: str = "models/model.pt"
+    model_path: str = ""
     upload_dir: str = "data/uploads"
 
     # Auth / JWT — must be set via JWT_SECRET_KEY outside development
@@ -58,4 +64,6 @@ class Settings(BaseSettings):
                 )
         elif len(self.jwt_secret_key) < 32 and env not in {"development", "dev", "test"}:
             raise ValueError("JWT_SECRET_KEY must be at least 32 characters outside development.")
+        if not self.model_path.strip():
+            self.model_path = _default_model_path()
         return self
