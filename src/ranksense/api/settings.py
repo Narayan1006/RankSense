@@ -41,6 +41,10 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def _validate_jwt_secret(self) -> Settings:
         env = self.environment.strip().lower()
+        if self.jwt_secret_key.strip().startswith("CHANGE_ME"):
+            raise ValueError(
+                "JWT_SECRET_KEY must not use the placeholder value from .env.example."
+            )
         if not self.jwt_secret_key:
             if env in {"development", "dev", "test"}:
                 self.jwt_secret_key = secrets.token_urlsafe(32)

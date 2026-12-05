@@ -1,0 +1,14 @@
+.git
+.venv
+.venv_check
+venv
+__pycache__
+*.pyc
+*.db
+*.sqlite*
+.env
+.env.*
+frontend
+tests
+data/uploads
+[PUB] India_runs_data_and_ai_challenge*

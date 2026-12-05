@@ -87,3 +87,31 @@ jobs:
 
       - name: Build frontend bundle
         run: npm run build
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Docker images
+        run: docker compose build
+
+      - name: Smoke test Compose stack (/health, /ready, frontend)
+        run: |
+          cat <<'EOF' > .env
+          APP_NAME=RankSense API
+          ENVIRONMENT=production
+          LOG_LEVEL=INFO
+          SEED_DEMO=false
+          POSTGRES_USER=ranksense
+          POSTGRES_PASSWORD=ci_smoke_postgres_pw
+          POSTGRES_DB=ranksense
+          JWT_SECRET_KEY=ci-smoke-jwt-secret-key-at-least-32-characters
+          EOF
+          docker compose up -d --wait
+          curl -fsS http://localhost:8000/health
+          curl -fsS http://localhost:8000/ready
+          curl -fsS http://localhost:5173/ >/dev/null
+          docker compose down -v
+          rm -f .env

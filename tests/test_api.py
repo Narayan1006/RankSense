@@ -81,6 +81,11 @@ class TestRankSenseAPI(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             Settings(environment="production", jwt_secret_key="")
+        with self.assertRaises(ValueError):
+            Settings(
+                environment="development",
+                jwt_secret_key="CHANGE_ME_TO_A_RANDOM_32_PLUS_CHAR_SECRET",
+            )
 
     def test_health_ready_and_config(self) -> None:
         self.assertEqual(self.client.get("/health").status_code, 200)
